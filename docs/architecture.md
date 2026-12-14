@@ -86,6 +86,9 @@ The root service installs one `run-parts` hook at
 `/var/lib/webosbrew/init.d/webos-network-storage`. It starts the helper's
 supervision loop once per boot. Every 30 seconds the loop checks profiles with
 `AUTO_CONNECT=true` and remounts those whose mount point disappeared.
+A manual disconnect pauses that profile for the current boot. Unmounting
+checks the mount table after each operation and reports failures instead of
+claiming success while a mount is still present.
 
 Hardware validation is still required for the exact jail lifecycle on the
 target webOS 6.5 TV. Missing jails are intentionally skipped; reconnecting or

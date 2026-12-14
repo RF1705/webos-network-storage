@@ -103,6 +103,6 @@ register("deleteProfile", function (message) {
   requireSetup(); var id = message.payload.id; if (!validId(id)) throw new Error("Profil-ID ist ungültig."); var marker = inhibit(id);
   helper("unmount", id, function (error, stdout, stderr) {
     if (error) { releaseInhibit(marker); reject(message, new Error((stderr || error.message).trim())); return; }
-    try { store.remove(id); releaseInhibit(marker); respond(message); } catch (removeError) { releaseInhibit(marker); reject(message, removeError); }
+    try { store.remove(id); releaseInhibit(path.join(STATE_DIR, "runtime", "paused-" + id)); releaseInhibit(marker); respond(message); } catch (removeError) { releaseInhibit(marker); reject(message, removeError); }
   });
 });

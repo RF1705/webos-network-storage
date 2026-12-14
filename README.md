@@ -122,8 +122,8 @@ Do not have multiple clients write the same saves simultaneously.
 
 Read-only profiles use bounded retries; writable profiles retain hard
 mount defaults. No automatic version fallback is performed. Disconnect
-a profile before editing it (disable autoconnect first if necessary),
-then reconnect. Existing NFSv4 profiles are not migrated.
+a profile before editing it, then reconnect. A manual disconnect pauses
+automatic reconnect until the next successful manual connection or TV reboot. Existing NFSv4 profiles are not migrated.
 
 ## SMB read buffers
 

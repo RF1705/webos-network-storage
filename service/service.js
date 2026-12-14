@@ -24,9 +24,8 @@ function reject(message, error) { console.error(error && error.stack ? error.sta
 function register(name, handler) { service.register(name, function (message) { try { handler(message); } catch (error) { reject(message, error); } }); }
 function requireRoot() { if (!isRoot()) throw new Error("Der Systemdienst besitzt noch keinen Root-Zugriff."); }
 function setupCurrent() {
-  try { return [HELPER, RCLONE, NFS_MOUNT].every(function (target) {
-    return fs.readFileSync(target).equals(fs.readFileSync(path.join(__dirname, "bin", path.basename(target))));
-  }); } catch (error) { return false; }
+  try { return exists(RCLONE) && exists(NFS_MOUNT) &&
+      fs.readFileSync(HELPER).equals(fs.readFileSync(path.join(__dirname, "bin", path.basename(HELPER)))); } catch (error) { return false; }
 }
 function requireSetup() { requireRoot(); if (!exists(HELPER) || !exists(RCLONE) || !exists(NFS_MOUNT)) throw new Error("Der Systemdienst muss zuerst eingerichtet werden."); }
 function installFile(source, target) { var temp = target + ".tmp-" + process.pid; fs.copyFileSync(source, temp); fs.chmodSync(temp, 493); fs.renameSync(temp, target); }
@@ -65,9 +64,9 @@ register("getState", function (message) {
 
 register("setup", function (message) {
   requireRoot(); store.ensureDirectories();
-  installFile(path.join(__dirname, "bin", "webos-network-storage"), HELPER);
   installFile(path.join(__dirname, "bin", "rclone-smb"), RCLONE);
   installFile(path.join(__dirname, "bin", "nfs-mount"), NFS_MOUNT);
+  installFile(path.join(__dirname, "bin", "webos-network-storage"), HELPER);
   try { fs.mkdirSync(path.dirname(INIT_HOOK), { mode: 493 }); } catch (error) { if (error.code !== "EEXIST") throw error; }
   var hook = ["#!/bin/sh", "helper=/var/lib/webosbrew/network-storage/bin/webos-network-storage", "pidfile=/var/lib/webosbrew/network-storage/runtime/supervisor.pid", "if [ -r \"$pidfile\" ] && kill -0 \"$(cat \"$pidfile\")\" 2>/dev/null; then exit 0; fi", "\"$helper\" supervise >>/var/lib/webosbrew/network-storage/runtime/supervisor.log 2>&1 &", "echo $! >\"$pidfile\"", ""].join("\n");
   fs.writeFileSync(INIT_HOOK, hook, { encoding: "utf8", mode: 493 }); fs.chmodSync(INIT_HOOK, 493); startSupervisor(); respond(message, { setup: true });

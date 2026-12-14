@@ -126,7 +126,6 @@ WNS_NFS_BIN=$STATE_DIR/bin/nfs-mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper 
 WNS_NFS_BIN=$STATE_DIR/bin/nfs-mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper test games
 sed '/^NFS_VERSION=/d' "$PROFILE_DIR/games.conf" > "$PROFILE_DIR/legacy.conf"
 WNS_NFS_BIN=$STATE_DIR/bin/nfs-mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper test legacy
-grep -q "^192.0.2.10 /export/games .* ro 3$" "$TMP_DIR/nfs-args"
-test "$(grep -c '^192.0.2.10 /games .* ro 4
- "$TMP_DIR/nfs-args")" = 2
+grep -q '^192[.]0[.]2[.]10 /export/games .* ro 3$' "$TMP_DIR/nfs-args"
+test "$(grep -c '^192[.]0[.]2[.]10 /games .* ro 4$' "$TMP_DIR/nfs-args")" = 2
 echo "All helper tests passed."

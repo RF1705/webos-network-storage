@@ -1,0 +1,9 @@
+DISPLAY_NAME=Games (NFSv3)
+PROTOCOL=nfs
+SERVER=192.0.2.10
+REMOTE_PATH=/export/games
+MOUNT_NAME=games-v3
+READ_ONLY=true
+AUTO_CONNECT=false
+APP_IDS=io.github.pustal.sonicwebmania
+NFS_VERSION=3

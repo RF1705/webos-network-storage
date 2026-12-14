@@ -110,7 +110,7 @@ See `config/profiles/games-nfs.conf.example` for the matching example profile.
 
 Select NFS 3 in the profile editor or set `NFS_VERSION=3`. Use the actual
 server export path, not the NFSv4 pseudoroot path. For example, on OMV:
-`/export/games` instead of `/games`. Enable NFSv3 on the NAS and allow
+`/export/games` instead of `/games`. See `config/profiles/games-nfs3.conf.example`. Enable NFSv3 on the NAS and allow
 the RPC/mountd services through its firewall.
 
 On an LG ARMv7 kernel (4.4.84-899.kcl4tv.22), NFSv4 file creation

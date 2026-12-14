@@ -28,13 +28,15 @@
         return;
       }
       var bridge = new PalmServiceBridge();
+      var timer = setTimeout(function () { try { if (bridge.cancel) bridge.cancel(); } catch (error) {} reject(new Error("Der Systemdienst antwortet nicht.")); }, 40000);
       bridge.onservicecallback = function (raw) {
+        clearTimeout(timer);
         var response;
         try { response = JSON.parse(raw); } catch (e) { reject(new Error("Ungültige Antwort des Systemdienstes.")); return; }
         if (response.returnValue === false) reject(new Error(response.errorText || "Aktion fehlgeschlagen."));
         else resolve(response);
       };
-      bridge.call(uri, JSON.stringify(params || {}));
+      try { bridge.call(uri, JSON.stringify(params || {})); } catch (error) { clearTimeout(timer); reject(error); }
     });
   }
 
@@ -138,7 +140,7 @@
   function updateStatus(profile) {
     var mounted = profile && profile.mounted;
     elements.mountStatus.className = "mount-state " + (mounted ? "online" : "offline");
-    elements.mountStatus.querySelector("span").textContent = mounted ? "Verbunden" : "Nicht verbunden";
+    elements.mountStatus.querySelector("span").textContent = mounted ? "Verbunden" : (profile && profile.autoConnect && profile.autoConnectPaused ? "Getrennt (Auto-Verbindung pausiert)" : "Nicht verbunden");
     elements.mountButton.textContent = mounted ? "Trennen" : "Verbinden";
     elements.mountButton.disabled = !profile || !state.root || !state.setup;
   }
@@ -238,7 +240,7 @@
   function perform(method, params, success, selectId) {
     busy(true);
     return service(method, params).then(function () { showToast(success); return reload(selectId); })
-      .catch(function (error) { showToast(errorText(error), true); throw error; })
+      .catch(function (error) { showToast(errorText(error), true); return reload(selectId).catch(function () {}).then(function () { throw error; }); })
       .finally(function () { busy(false); });
   }
   function setupWithRetry(attempt) {

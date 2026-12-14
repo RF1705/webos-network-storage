@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+	"time"
+)
 
 func TestMountData(t *testing.T) {
 	tests := []struct {
@@ -28,4 +32,23 @@ func TestMountData(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProfileLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profile.lock")
+	first, err := lockFile(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := lockFile(path, 0); err == nil {
+		second.Close()
+		first.Close()
+		t.Fatal("concurrent lock unexpectedly succeeded")
+	}
+	first.Close()
+	second, err := lockFile(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Close()
 }

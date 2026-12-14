@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func fail(format string, args ...interface{}) {
@@ -41,7 +43,64 @@ func mountData(addr, access string) string {
 	return data
 }
 
+// A per-profile advisory lock serializes manual and supervisor operations.
+// The OS releases it even when a timed-out helper is killed.
+func lockFile(path string, wait time.Duration) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return file, nil
+		}
+		if (err != syscall.EWOULDBLOCK && err != syscall.EINTR) || !time.Now().Before(deadline) {
+			file.Close()
+			return nil, err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func runLocked(args []string) int {
+	if len(args) < 2 {
+		fail("usage: nfs-mount with-lock LOCKFILE COMMAND [ARGS...]")
+	}
+	lock, err := lockFile(args[0], 5*time.Second)
+	if err != nil {
+		fail("cannot acquire profile lock: %v", err)
+	}
+	defer lock.Close()
+	cmd := exec.Command(args[1], args[2:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() > 0 {
+			return exitErr.ExitCode()
+		}
+		fmt.Fprintf(os.Stderr, "locked command failed: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "with-lock":
+			os.Exit(runLocked(os.Args[2:]))
+		case "detach":
+			if len(os.Args) != 3 || !strings.HasPrefix(os.Args[2], "/") {
+				fail("usage: nfs-mount detach TARGET")
+			}
+			// Direct syscall: no userspace stat or canonicalization of a dead NFS mount.
+			if err := syscall.Unmount(os.Args[2], syscall.MNT_DETACH); err != nil {
+				fail("lazy unmount failed for %s: %v", os.Args[2], err)
+			}
+			return
+		}
+	}
 	if len(os.Args) != 5 {
 		fail("usage: nfs-mount SERVER REMOTE_PATH TARGET ro|rw")
 	}

@@ -11,18 +11,19 @@ CREDENTIAL_DIR=$STATE_DIR/credentials
 TEST_BIN=$TMP_DIR/test-bin
 mkdir -p "$PROFILE_DIR" "$CREDENTIAL_DIR" "$STATE_DIR/bin" "$TMP_DIR/mounts" "$TMP_DIR/jails" "$TEST_BIN"
 REAL_STAT=$(command -v stat)
-for command_name in id sed wc tr mkdir chmod ln awk touch rm; do ln -s "$(command -v "$command_name")" "$TEST_BIN/$command_name"; done
+for command_name in id sed wc tr mkdir chmod ln awk touch rm mv flock grep; do ln -s "$(command -v "$command_name")" "$TEST_BIN/$command_name"; done
+# Any stat of an NFS target would be unsafe; fail the test if it is attempted.
 cat > "$TEST_BIN/stat" <<EOF
 #!/bin/sh
 if [ "\${1-}" = -c ] && [ "\${2-}" = %d ]; then
-	case \${3-} in
-		"$TMP_DIR/mounts/fritz-games") if [ -f "$TMP_DIR/root-mounted" ]; then echo 9001; exit 0; fi ;;
-		"$TMP_DIR/jails/org.scummvm.scummvm$TMP_DIR/mounts/fritz-games") if [ -f "$TMP_DIR/jail-mounted" ] && [ ! -f "$TMP_DIR/jail-recreated" ]; then echo 9001; exit 0; fi ;;
-	esac
+	echo "unexpected filesystem stat" >> "$TMP_DIR/unsafe-stat"
+	exit 1
 fi
 exec "$REAL_STAT" "\$@"
 EOF
 chmod 0755 "$TEST_BIN/stat"
+MOUNTINFO=$TMP_DIR/mountinfo
+: > "$MOUNTINFO"
 cat > "$TEST_BIN/mountpoint" <<'EOF'
 #!/bin/sh
 exit 0
@@ -31,7 +32,7 @@ chmod 0755 "$TEST_BIN/mountpoint"
 
 HELPER=$ROOT/bin/webos-network-storage
 run_helper() {
-	WNS_STATE_DIR=$STATE_DIR WNS_MOUNT_ROOT=$TMP_DIR/mounts WNS_JAIL_ROOT=$TMP_DIR/jails WNS_TEST_MODE=true WNS_ALLOW_UNPRIVILEGED=true WNS_SKIP_PERMISSION_CHECK=true "$HELPER" "$@"
+	WNS_STATE_DIR=$STATE_DIR WNS_MOUNT_ROOT=$TMP_DIR/mounts WNS_JAIL_ROOT=$TMP_DIR/jails WNS_MOUNTINFO=$MOUNTINFO WNS_TEST_MODE=true WNS_ALLOW_UNPRIVILEGED=true WNS_SKIP_PERMISSION_CHECK=true "$HELPER" "$@"
 }
 expect_failure() { if "$@" >"$TMP_DIR/output" 2>&1; then echo "Expected command to fail: $*" >&2; exit 1; fi; }
 
@@ -95,18 +96,22 @@ EOF
 cat > "$STATE_DIR/bin/rclone-smb" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$TMP_DIR/rclone-args"
-touch "$TMP_DIR/root-mounted"
+printf '124 71 0:43 / %s ro,relatime - fuse.rclone storage rw\n' "$TMP_DIR/mounts/fritz-games" >> "$MOUNTINFO"
 exit 0
 EOF
 cat > "$TEST_BIN/mount" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$TMP_DIR/mount-args"
-if [ "\${1-}" = --bind ]; then touch "$TMP_DIR/jail-mounted"; rm -f "$TMP_DIR/jail-recreated"; fi
+if [ "\${1-}" = --bind ]; then printf '125 68 0:43 / %s ro,relatime - fuse.rclone storage rw\\n' "\$3" >> "$MOUNTINFO"; fi
 exit 0
 EOF
-cat > "$TEST_BIN/umount" <<'EOF'
+cat > "$TEST_BIN/umount" <<EOF
 #!/bin/sh
-exit 0
+printf '%s\\n' "\$*" >> "$TMP_DIR/umount-args"
+target=\$1
+if [ "\$1" = -l ]; then target=\$2; fi
+awk -v target="\$target" '\$5 != target' "$MOUNTINFO" > "$MOUNTINFO.tmp"
+mv "$MOUNTINFO.tmp" "$MOUNTINFO"
 EOF
 chmod 0755 "$TEST_BIN/fusermount" "$TEST_BIN/mount" "$TEST_BIN/umount" "$STATE_DIR/bin/rclone-smb"
 
@@ -120,9 +125,45 @@ JAIL_MOUNT_ROOT=$TMP_DIR/jails/org.scummvm.scummvm$TMP_DIR/mounts
 test "$(stat -c '%a' "$JAIL_MOUNT_ROOT")" = 755
 test "$(stat -c '%a' "$JAIL_MOUNT_ROOT/fritz-games")" = 755
 
-touch "$TMP_DIR/jail-recreated"
+awk '$5 !~ /jails/' "$MOUNTINFO" > "$MOUNTINFO.tmp"
+mv "$MOUNTINFO.tmp" "$MOUNTINFO"
 PATH=$TEST_BIN WNS_RCLONE_BIN=$STATE_DIR/bin/rclone-smb WNS_MOUNT_BIN=$TEST_BIN/mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper mount fritz | grep -q "is mounted"
 test "$(wc -l < "$TMP_DIR/rclone-args" | tr -d ' ')" = 1
 test "$(grep -c '^--bind ' "$TMP_DIR/mount-args")" = 2
+
+# Missing RetroArch jail, stale unconfigured jail, read-only NFS, and idempotence.
+ROOT_MOUNT=$TMP_DIR/mounts/games
+SCUMM_MOUNT=$TMP_DIR/jails/org.scummvm.scummvm$ROOT_MOUNT
+OLD_MOUNT=$TMP_DIR/jails/old.app$ROOT_MOUNT
+printf '200 71 0:44 / %s ro - nfs4 server:/games rw\n' "$ROOT_MOUNT" >> "$MOUNTINFO"
+printf '201 68 0:44 / %s ro - nfs4 server:/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
+printf '202 68 0:44 / %s ro - nfs4 server:/games rw\n' "$OLD_MOUNT" >> "$MOUNTINFO"
+# A jail-only mount is still a connected profile from the UI's perspective.
+awk -v target="$ROOT_MOUNT" '$5 != target' "$MOUNTINFO" > "$MOUNTINFO.tmp"
+mv "$MOUNTINFO.tmp" "$MOUNTINFO"
+run_helper status games | grep -q '"mounted":true'
+printf '200 71 0:44 / %s ro - nfs4 server:/games rw\n' "$ROOT_MOUNT" >> "$MOUNTINFO"
+PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot run_helper unmount games | grep -q 'is unmounted'
+test "$(sed -n '1p' "$TMP_DIR/umount-args")" = "-l $SCUMM_MOUNT"
+test "$(sed -n '2p' "$TMP_DIR/umount-args")" = "-l $OLD_MOUNT"
+test "$(sed -n '3p' "$TMP_DIR/umount-args")" = "-l $ROOT_MOUNT"
+PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot run_helper unmount games | grep -q 'is unmounted'
+test "$(wc -l < "$TMP_DIR/umount-args" | tr -d ' ')" = 3
+WNS_BOOT_ID=test-boot run_helper status games | grep -q '"autoConnectPaused":true'
+run_helper status games | grep -q '"mounted":false'
+WNS_BOOT_ID=next-boot run_helper status games | grep -q '"autoConnectPaused":false'
+
+# Manually disconnect an auto-connect profile, then ensure the supervisor
+# respects the pause until a manual mount or a new boot.
+PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot run_helper unmount fritz
+PATH=$TEST_BIN WNS_RCLONE_BIN=$STATE_DIR/bin/rclone-smb WNS_MOUNT_BIN=$TEST_BIN/mount WNS_BOOT_ID=test-boot run_helper autostart
+test "$(wc -l < "$TMP_DIR/rclone-args" | tr -d ' ')" = 1
+PATH=$TEST_BIN WNS_RCLONE_BIN=$STATE_DIR/bin/rclone-smb WNS_MOUNT_BIN=$TEST_BIN/mount WNS_BOOT_ID=test-boot run_helper mount fritz
+test "$(wc -l < "$TMP_DIR/rclone-args" | tr -d ' ')" = 2
+WNS_BOOT_ID=test-boot run_helper status fritz | grep -q '"autoConnectPaused":false'
+PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot run_helper unmount fritz
+PATH=$TEST_BIN WNS_RCLONE_BIN=$STATE_DIR/bin/rclone-smb WNS_MOUNT_BIN=$TEST_BIN/mount WNS_BOOT_ID=next-boot run_helper autostart
+test "$(wc -l < "$TMP_DIR/rclone-args" | tr -d ' ')" = 3
+test ! -e "$TMP_DIR/unsafe-stat"
 
 echo "All helper tests passed."

@@ -23,6 +23,11 @@ function respond(message, payload) { payload = payload || {}; payload.returnValu
 function reject(message, error) { console.error(error && error.stack ? error.stack : error); message.respond({ returnValue: false, errorText: error && error.message ? error.message : String(error) }); }
 function register(name, handler) { service.register(name, function (message) { try { handler(message); } catch (error) { reject(message, error); } }); }
 function requireRoot() { if (!isRoot()) throw new Error("Der Systemdienst besitzt noch keinen Root-Zugriff."); }
+function setupCurrent() {
+  try { return [HELPER, RCLONE, NFS_MOUNT].every(function (target) {
+    return fs.readFileSync(target).equals(fs.readFileSync(path.join(__dirname, "bin", path.basename(target))));
+  }); } catch (error) { return false; }
+}
 function requireSetup() { requireRoot(); if (!exists(HELPER) || !exists(RCLONE) || !exists(NFS_MOUNT)) throw new Error("Der Systemdienst muss zuerst eingerichtet werden."); }
 function installFile(source, target) { var temp = target + ".tmp-" + process.pid; fs.copyFileSync(source, temp); fs.chmodSync(temp, 493); fs.renameSync(temp, target); }
 function helper(action, id, callback) { requireSetup(); var args = [action]; if (id !== undefined) { if (!validId(id)) throw new Error("Profil-ID ist ungültig."); args.push(id); } childProcess.execFile(HELPER, args, { timeout: action === "test" ? 30000 : 20000, maxBuffer: 256 * 1024 }, callback); }
@@ -50,7 +55,7 @@ function releaseInhibit(marker) { try { fs.unlinkSync(marker); } catch (error) {
 
 register("getState", function (message) {
   var root = isRoot();
-  var setup = root && exists(HELPER) && exists(RCLONE) && exists(NFS_MOUNT);
+  var setup = root && setupCurrent();
   if (!setup) { respond(message, { root: root, setup: false, profiles: [], apps: [] }); return; }
   var profiles = store.list();
   profiles.forEach(function (profile) { try { profile.mounted = JSON.parse(helperSync("status", profile.id)).mounted === true; } catch (error) { profile.mounted = false; profile.error = error.message; } });

@@ -13,7 +13,7 @@ TEST_BIN=$TMP_DIR/test-bin
 MOUNT_ROOT=$TMP_DIR/mounts
 mkdir -p "$PROFILE_DIR" "$CREDENTIAL_DIR" "$BIN_DIR" "$TEST_BIN" "$MOUNT_ROOT"
 
-for command_name in id sed wc tr mkdir chmod ln rm stat; do
+for command_name in id sed wc tr mkdir chmod ln rm stat awk; do
   ln -s "$(command -v "$command_name")" "$TEST_BIN/$command_name"
 done
 cat > "$TEST_BIN/fusermount" <<'EOF'

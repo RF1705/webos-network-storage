@@ -72,7 +72,7 @@ SMB uses small buffers and disables the VFS cache to limit storage and memory
 use on the TV. The helper maps webOS' existing `fusermount` to the
 `fusermount3` name expected by rclone, and creates shared mount paths with
 traverse/read permissions for the unprivileged target application. NFS uses
-TCP and bounded retry timings. Unmounting first removes all profile bind mounts
+TCP with bounded retries for read-only profiles and hard mounts for writable profiles. NFSv3 is selectable per profile and uses mountd v3 with nolock; NFSv4 remains the default. Mount presence is checked via /proc/self/mountinfo instead of network filesystem stat calls. Unmounting first removes all profile bind mounts
 and then the host mount.
 
 The actual mount and jail exposure cannot run in Developer Mode alone. Both

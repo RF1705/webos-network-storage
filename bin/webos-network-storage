@@ -36,6 +36,9 @@ else
 	UMOUNT_BIN=${WNS_UMOUNT_BIN:-umount}
 fi
 
+MOUNTINFO=/proc/self/mountinfo
+if [ "${WNS_TEST_MODE:-false}" = true ]; then MOUNTINFO=${WNS_MOUNTINFO:-$MOUNTINFO}; fi
+
 PROFILE_DIR=$STATE_DIR/profiles
 CREDENTIAL_DIR=$STATE_DIR/credentials
 RUNTIME_DIR=$STATE_DIR/runtime
@@ -98,7 +101,7 @@ load_profile() {
 	[ "${#DISPLAY_NAME}" -le 60 ] || fail "DISPLAY_NAME is too long"; is_safe_server "$SERVER" || fail "invalid SERVER"; is_safe_path "$REMOTE_PATH" || fail "invalid REMOTE_PATH"; is_safe_mount_name "$MOUNT_NAME" || fail "invalid MOUNT_NAME"; is_boolean "$READ_ONLY" || fail "READ_ONLY must be true or false"; is_boolean "$AUTO_CONNECT" || fail "AUTO_CONNECT must be true or false"
 	case $APP_IDS in *[!A-Za-z0-9._\ -]*) fail "invalid APP_IDS" ;; esac
 	for app_id in $APP_IDS; do is_safe_app_id "$app_id" || fail "invalid application ID: $app_id"; done
-	if [ "$PROTOCOL" = nfs ]; then case $REMOTE_PATH in /*) ;; *) fail "an NFS REMOTE_PATH must start with /" ;; esac; case ${NFS_VERSION:-4} in 4) ;; 3) fail "NFSv3 is not supported on webOS; use NFSv4" ;; *) fail "NFS_VERSION must be 4" ;; esac; elif [ -n "$NFS_VERSION" ]; then fail "NFS_VERSION is only valid for NFS profiles"; fi
+	if [ "$PROTOCOL" = nfs ]; then case $REMOTE_PATH in /*) ;; *) fail "an NFS REMOTE_PATH must start with /" ;; esac; NFS_VERSION=${NFS_VERSION:-4}; case $NFS_VERSION in 3|4) ;; *) fail "NFS_VERSION must be 3 or 4" ;; esac; elif [ -n "$NFS_VERSION" ]; then fail "NFS_VERSION is only valid for NFS profiles"; fi
 	MOUNT_POINT=$MOUNT_ROOT/$MOUNT_NAME
 }
 
@@ -107,7 +110,9 @@ load_credentials() {
 	USERNAME=$(value_of USERNAME "$CREDENTIAL_FILE"); PASSWORD_OBSCURED=$(value_of PASSWORD_OBSCURED "$CREDENTIAL_FILE"); DOMAIN=$(value_of DOMAIN "$CREDENTIAL_FILE")
 	[ -n "$USERNAME" ] || fail "missing USERNAME"; case $USERNAME in *[!A-Za-z0-9._@+-]*) fail "invalid USERNAME" ;; esac; [ -n "$PASSWORD_OBSCURED" ] || fail "missing PASSWORD_OBSCURED"; case $PASSWORD_OBSCURED in *[!A-Za-z0-9_+/=-]*) fail "invalid PASSWORD_OBSCURED" ;; esac; case $DOMAIN in ''|*[!A-Za-z0-9._-]*) fail "invalid DOMAIN" ;; esac
 }
-is_mounted() { path=$1; [ -d "$path" ] || return 1; parent=${path%/*}; [ -n "$parent" ] || parent=/; path_device=$(stat -c '%d' "$path" 2>/dev/null) || return 1; parent_device=$(stat -c '%d' "$parent" 2>/dev/null) || return 1; [ "$path_device" != "$parent_device" ]; }
+# Read the kernel mount table without touching a potentially stalled network filesystem.
+# Mount roots and names are validated and contain no spaces or backslashes.
+is_mounted() { awk -v target="$1" '$5 == target { found=1 } END { exit !found }' "$MOUNTINFO"; }
 ensure_fusermount3() { command -v fusermount3 >/dev/null 2>&1 && return 0; fusermount_bin=$(command -v fusermount 2>/dev/null || true); [ -n "$fusermount_bin" ] || fail "neither fusermount3 nor fusermount is available"; mkdir -p "$RCLONE_BIN_DIR"; ln -sf "$fusermount_bin" "$RCLONE_BIN_DIR/fusermount3"; }
 prepare_mount_point() { mkdir -p "$MOUNT_ROOT" "$MOUNT_POINT"; chmod 0755 "$MOUNT_ROOT" "$MOUNT_POINT"; }
 write_rclone_config() { load_credentials; mkdir -p "$RUNTIME_DIR"; RCLONE_CONFIG=$RUNTIME_DIR/$PROFILE_ID-rclone.conf; umask 077; { echo '[storage]'; echo 'type = smb'; printf 'host = %s\n' "$SERVER"; printf 'user = %s\n' "$USERNAME"; printf 'pass = %s\n' "$PASSWORD_OBSCURED"; [ -z "$DOMAIN" ] || printf 'domain = %s\n' "$DOMAIN"; } > "$RCLONE_CONFIG"; chmod 0600 "$RCLONE_CONFIG"; }
@@ -118,11 +123,11 @@ mount_smb() {
 	case $CACHE_MODE in off) set -- "$@" --buffer-size 4M --vfs-cache-mode off --vfs-read-chunk-size 4M --vfs-read-chunk-size-limit 32M ;; balanced) set -- "$@" --buffer-size 8M --vfs-cache-mode off --vfs-read-chunk-size 8M --vfs-read-chunk-size-limit 64M ;; performance) set -- "$@" --buffer-size 16M --vfs-cache-mode off --vfs-read-chunk-size 16M --vfs-read-chunk-size-limit 128M ;; esac
 	[ "$READ_ONLY" = false ] || set -- "$@" --read-only; "$RCLONE_BIN" "$@"
 }
-mount_nfs() { [ -x "$NFS_BIN" ] || fail "NFS helper is not executable: $NFS_BIN"; access=ro; [ "$READ_ONLY" = true ] || access=rw; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$MOUNT_POINT" "$access"; }
+mount_nfs() { [ -x "$NFS_BIN" ] || fail "NFS helper is not executable: $NFS_BIN"; access=ro; [ "$READ_ONLY" = true ] || access=rw; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$MOUNT_POINT" "$access" "$NFS_VERSION"; }
 expose_profile() { for app_id in $APP_IDS; do jail=$JAIL_ROOT/$app_id; jail_mount_root=$jail$MOUNT_ROOT; target=$jail_mount_root/$MOUNT_NAME; if [ ! -d "$jail" ]; then echo "Skipping $app_id: jail does not exist" >&2; continue; fi; if ! is_mounted "$target"; then mkdir -p "$target"; chmod 0755 "$jail_mount_root" "$target"; "$MOUNT_BIN" --bind "$MOUNT_POINT" "$target"; [ "$READ_ONLY" = false ] || "$MOUNT_BIN" -o remount,bind,ro "$target"; fi; done; }
 unexpose_profile() { for app_id in $APP_IDS; do target=$JAIL_ROOT/$app_id$MOUNT_POINT; is_mounted "$target" && "$UMOUNT_BIN" "$target"; done; }
 command_validate() { load_profile "$1"; [ "$PROTOCOL" != smb ] || load_credentials; echo "Profile '$PROFILE_ID' is valid."; }
-command_test() { require_root; load_profile "$1"; if [ "$PROTOCOL" = smb ]; then [ -x "$RCLONE_BIN" ] || fail "SMB helper is not executable: $RCLONE_BIN"; write_rclone_config; "$RCLONE_BIN" lsd "storage:$REMOTE_PATH" --config "$RCLONE_CONFIG" --max-depth 1 >/dev/null; else test_mount=$RUNTIME_DIR/test-$PROFILE_ID; mkdir -p "$test_mount"; access=ro; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$test_mount" "$access"; "$UMOUNT_BIN" "$test_mount"; rmdir "$test_mount"; fi; echo "Connection test for '$PROFILE_ID' succeeded."; }
+command_test() { require_root; load_profile "$1"; if [ "$PROTOCOL" = smb ]; then [ -x "$RCLONE_BIN" ] || fail "SMB helper is not executable: $RCLONE_BIN"; write_rclone_config; "$RCLONE_BIN" lsd "storage:$REMOTE_PATH" --config "$RCLONE_CONFIG" --max-depth 1 >/dev/null; else test_mount=$RUNTIME_DIR/test-$PROFILE_ID; mkdir -p "$test_mount"; access=ro; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$test_mount" "$access" "$NFS_VERSION"; "$UMOUNT_BIN" "$test_mount"; rmdir "$test_mount"; fi; echo "Connection test for '$PROFILE_ID' succeeded."; }
 command_mount() { require_root; load_profile "$1"; if ! is_mounted "$MOUNT_POINT"; then prepare_mount_point; if [ "$PROTOCOL" = smb ]; then mount_smb; else mount_nfs; fi; fi; expose_profile; echo "Profile '$PROFILE_ID' is mounted at $MOUNT_POINT."; }
 command_unmount() { require_root; load_profile "$1"; unexpose_profile; is_mounted "$MOUNT_POINT" && "$UMOUNT_BIN" "$MOUNT_POINT"; echo "Profile '$PROFILE_ID' is unmounted."; }
 command_status() { load_profile "$1"; mounted=false; is_mounted "$MOUNT_POINT" && mounted=true; printf '{"profile":"%s","protocol":"%s","mounted":%s,"mountPoint":"%s","cacheMode":"%s"}\n' "$PROFILE_ID" "$PROTOCOL" "$mounted" "$MOUNT_POINT" "$CACHE_MODE"; }

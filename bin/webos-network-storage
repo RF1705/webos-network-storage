@@ -100,7 +100,7 @@ load_profile() {
 	[ "${#DISPLAY_NAME}" -le 60 ] || fail "DISPLAY_NAME is too long"; is_safe_server "$SERVER" || fail "invalid SERVER"; is_safe_path "$REMOTE_PATH" || fail "invalid REMOTE_PATH"; is_safe_mount_name "$MOUNT_NAME" || fail "invalid MOUNT_NAME"; is_boolean "$READ_ONLY" || fail "READ_ONLY must be true or false"; is_boolean "$AUTO_CONNECT" || fail "AUTO_CONNECT must be true or false"
 	case $APP_IDS in *[!A-Za-z0-9._\ -]*) fail "invalid APP_IDS" ;; esac
 	for app_id in $APP_IDS; do is_safe_app_id "$app_id" || fail "invalid application ID: $app_id"; done
-	if [ "$PROTOCOL" = nfs ]; then case $REMOTE_PATH in /*) ;; *) fail "an NFS REMOTE_PATH must start with /" ;; esac; case ${NFS_VERSION:-4} in 4) ;; 3) fail "NFSv3 is not supported on webOS; use NFSv4" ;; *) fail "NFS_VERSION must be 4" ;; esac; elif [ -n "$NFS_VERSION" ]; then fail "NFS_VERSION is only valid for NFS profiles"; fi
+	if [ "$PROTOCOL" = nfs ]; then case $REMOTE_PATH in /*) ;; *) fail "an NFS REMOTE_PATH must start with /" ;; esac; NFS_VERSION=${NFS_VERSION:-4}; case $NFS_VERSION in 3|4) ;; *) fail "NFS_VERSION must be 3 or 4" ;; esac; elif [ -n "$NFS_VERSION" ]; then fail "NFS_VERSION is only valid for NFS profiles"; fi
 	MOUNT_POINT=$MOUNT_ROOT/$MOUNT_NAME
 }
 
@@ -181,7 +181,7 @@ mount_smb() {
 	case $CACHE_MODE in off) set -- "$@" --buffer-size 4M --vfs-cache-mode off --vfs-read-chunk-size 4M --vfs-read-chunk-size-limit 32M ;; balanced) set -- "$@" --buffer-size 8M --vfs-cache-mode off --vfs-read-chunk-size 8M --vfs-read-chunk-size-limit 64M ;; performance) set -- "$@" --buffer-size 16M --vfs-cache-mode off --vfs-read-chunk-size 16M --vfs-read-chunk-size-limit 128M ;; esac
 	[ "$READ_ONLY" = false ] || set -- "$@" --read-only; "$RCLONE_BIN" "$@"
 }
-mount_nfs() { [ -x "$NFS_BIN" ] || fail "NFS helper is not executable: $NFS_BIN"; access=ro; [ "$READ_ONLY" = true ] || access=rw; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$MOUNT_POINT" "$access"; }
+mount_nfs() { [ -x "$NFS_BIN" ] || fail "NFS helper is not executable: $NFS_BIN"; access=ro; [ "$READ_ONLY" = true ] || access=rw; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$MOUNT_POINT" "$access" "$NFS_VERSION"; }
 expose_profile() { for app_id in $APP_IDS; do jail=$JAIL_ROOT/$app_id; jail_mount_root=$jail$MOUNT_ROOT; target=$jail_mount_root/$MOUNT_NAME; if [ ! -d "$jail" ]; then echo "Skipping $app_id: jail does not exist" >&2; continue; fi; if ! is_mounted "$target"; then mkdir -p "$target" || return 1; chmod 0755 "$jail_mount_root" "$target" || return 1; "$MOUNT_BIN" --bind "$MOUNT_POINT" "$target" || return 1; if [ "$READ_ONLY" = true ]; then "$MOUNT_BIN" -o remount,bind,ro "$target" || return 1; fi; fi; done; }
 unexpose_profile() {
 	targets=$(jail_mounts) || return 1
@@ -194,7 +194,7 @@ EOF
 	return 0
 }
 command_validate() { load_profile "$1"; [ "$PROTOCOL" != smb ] || load_credentials; echo "Profile '$PROFILE_ID' is valid."; }
-command_test() { require_root; load_profile "$1"; if [ "$PROTOCOL" = smb ]; then [ -x "$RCLONE_BIN" ] || fail "SMB helper is not executable: $RCLONE_BIN"; write_rclone_config; "$RCLONE_BIN" lsd "storage:$REMOTE_PATH" --config "$RCLONE_CONFIG" --max-depth 1 >/dev/null; else test_mount=$RUNTIME_DIR/test-$PROFILE_ID; mkdir -p "$test_mount"; access=ro; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$test_mount" "$access"; detach_readonly_nfs "$test_mount"; rmdir "$test_mount"; fi; echo "Connection test for '$PROFILE_ID' succeeded."; }
+command_test() { require_root; load_profile "$1"; if [ "$PROTOCOL" = smb ]; then [ -x "$RCLONE_BIN" ] || fail "SMB helper is not executable: $RCLONE_BIN"; write_rclone_config; "$RCLONE_BIN" lsd "storage:$REMOTE_PATH" --config "$RCLONE_CONFIG" --max-depth 1 >/dev/null; else test_mount=$RUNTIME_DIR/test-$PROFILE_ID; mkdir -p "$test_mount"; access=ro; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$test_mount" "$access" "$NFS_VERSION"; detach_readonly_nfs "$test_mount"; rmdir "$test_mount"; fi; echo "Connection test for '$PROFILE_ID' succeeded."; }
 mount_profile() {
 	if ! is_mounted "$MOUNT_POINT"; then
 		# Remove stale jail-only binds before attaching a new filesystem.

@@ -62,7 +62,7 @@ jobs:
           -o ../../dist/rclone-smb
           .
 
-      - name: Build ARMv7 NFSv4 helper
+      - name: Build ARMv7 NFS helper
         working-directory: tools/nfs-mount
         env:
           CGO_ENABLED: "0"

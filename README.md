@@ -1,19 +1,19 @@
 # webOS Network Storage
 
-`webos-network-storage` provides shared, read-only-by-default SMB and NFSv4
+`webos-network-storage` provides shared, read-only-by-default SMB and NFSv3/v4
 network mounts for native homebrew applications on rooted LG webOS TVs.
 
 The project is intentionally independent of any emulator. A single SMB or
-NFSv4 profile can be exposed to ScummVM, RetroArch, or other selected
+NFS profile can be exposed to ScummVM, RetroArch, or other selected
 application jails.
 
 The downloadable IPK combines a Magic Remote-friendly TV interface, a narrow
 Luna service, the privileged mount helper, the ARMv7 SMB/FUSE helper
-`rclone-smb`, and the ARMv7 NFSv4 helper `nfs-mount`.
+`rclone-smb`, and the ARMv7 NFS helper `nfs-mount`.
 
 ## Current scope
 
-- multiple SMB and NFSv4 profiles managed on the TV;
+- multiple SMB and NFSv3/v4 profiles managed on the TV;
 - connection test, connect, disconnect, status, and profile removal;
 - ScummVM selection by default plus RetroArch and detected application jails;
 - one-time service elevation through an installed, rooted Homebrew Channel;
@@ -28,7 +28,7 @@ Luna service, the privileged mount helper, the ARMv7 SMB/FUSE helper
 - SMB read-buffer presets (`off`, `balanced`, and `performance`) without VFS
   disk caching;
 - small ARMv7 `rclone-smb` build for webOS/FUSE;
-- small ARMv7 `nfs-mount` helper that mounts NFSv4 directly through `mount(2)`;
+- small ARMv7 `nfs-mount` helper that mounts NFSv3/v4 directly through `mount(2)`;
 - automatic `fusermount3` compatibility on webOS systems that provide only
   `fusermount`;
 - app-readable mount and jail paths for non-root homebrew applications;
@@ -44,7 +44,7 @@ config/                         profile and credential examples
 docs/architecture.md            component and security design
 docs/smb-cache.md               SMB read-buffer presets
 tools/rclone-smb                reduced rclone SMB/FUSE build
-tools/nfs-mount                 direct NFSv4 mount helper
+tools/nfs-mount                 direct NFS mount helper
 ```
 
 The default TV paths are:
@@ -89,7 +89,7 @@ No password is accepted as a command-line argument.
 
 ### NFSv4
 
-The bundled NFS helper supports NFSv4 only. The remote path is relative to the
+NFSv4 remains the default for new and existing profiles. The remote path is relative to the
 server's NFSv4 pseudoroot. For example, an OMV export exposed as `/games` is
 configured like this:
 
@@ -106,7 +106,24 @@ NFS_VERSION=4
 ```
 
 See `config/profiles/games-nfs.conf.example` for the matching example profile.
-NFSv3 is intentionally not supported.
+### NFSv3
+
+Select NFS 3 in the profile editor or set `NFS_VERSION=3`. Use the actual
+server export path, not the NFSv4 pseudoroot path. For example, on OMV:
+`/export/games` instead of `/games`. See `config/profiles/games-nfs3.conf.example`. Enable NFSv3 on the NAS and allow
+the RPC/mountd services through its firewall.
+
+On an LG ARMv7 kernel (4.4.84-899.kcl4tv.22), NFSv4 file creation
+triggered a kernel NULL pointer dereference in `alloc_nfs_open_context`.
+A manual NFSv3 mount passed create/write/read/delete tests on that TV.
+The app-jail and packaged-helper tests still require hardware validation.
+NFSv3 uses TCP, mountd v3 and `nolock` (no network advisory locking).
+Do not have multiple clients write the same saves simultaneously.
+
+Read-only profiles use bounded retries; writable profiles retain hard
+mount defaults. No automatic version fallback is performed. Disconnect
+a profile before editing it, then reconnect. A manual disconnect pauses
+automatic reconnect until the next successful manual connection or TV reboot. Existing NFSv4 profiles are not migrated.
 
 ## SMB read buffers
 
@@ -150,7 +167,7 @@ The initial target is webOS 6.5 on ARMv7.
 For NFS, the tested webOS kernel provides the `nfs`/`nfs4` filesystems but LG
 does not ship `mount.nfs` or a usable BusyBox `mount` applet for this use case.
 The bundled `nfs-mount` helper therefore resolves the server and invokes
-`mount(2)` directly using NFSv4 over TCP port 2049.
+`mount(2)` directly using NFSv3 or NFSv4 over TCP port 2049.
 
 For SMB, the TV has no CIFS filesystem or `mount.cifs`. SMB therefore uses the
 TV's existing FUSE support and the reduced `rclone-smb` binary.
@@ -174,6 +191,8 @@ rclone-smb
 nfs-mount
 ```
 
+After an IPK update, open the app and run setup again if prompted to refresh the root helpers. Reboot the TV before testing a new NFS version, especially after a kernel Oops.
+
 It also installs the reconnect hook below `/var/lib/webosbrew`. No SMB password
 is placed in a shell command or process argument.
 
@@ -190,7 +209,7 @@ profile connects.
 ## Root requirement
 
 The application UI can be installed in Developer Mode without root, but
-creating the actual network mount is intentionally root-only. NFSv4 mounts and
+creating the actual network mount is intentionally root-only. NFS mounts and
 bind mounts into another application's jail require mount privileges. SMB also
 needs a bind mount to make its FUSE filesystem visible inside ScummVM or
 another selected application. Therefore the complete ScummVM/RetroArch use

@@ -85,12 +85,16 @@
     });
     elements.smbFields.classList.toggle("hidden", protocol !== "smb");
     elements.nfsVersionField.classList.toggle("hidden", protocol !== "nfs");
-    elements.remotePathLabel.textContent = protocol === "nfs" ? "NFSv4-Pfad" : "Freigabe / Remote-Pfad";
-    elements.remotePath.placeholder = protocol === "nfs" ? "/games" : "FRITZ.NAS/Games";
+    updateRemotePathHint();
     if (protocol !== "smb") {
       elements.cacheMode.value = "off";
-      elements.nfsVersion.value = "4";
     }
+  }
+
+  function updateRemotePathHint() {
+    var v3 = elements.nfsVersion.value === "3";
+    elements.remotePathLabel.textContent = state.protocol === "nfs" ? (v3 ? "NFSv3-Exportpfad" : "NFSv4-Pfad") : "Freigabe / Remote-Pfad";
+    elements.remotePath.placeholder = state.protocol === "nfs" ? (v3 ? "/export/games" : "/games") : "FRITZ.NAS/Games";
   }
 
   function renderApps(selected) {
@@ -129,7 +133,7 @@
       card.className = "profile-card focusable" + (profile.id === state.selectedId ? " active" : "") + (profile.mounted ? " mounted" : "");
       card.setAttribute("data-id", profile.id);
       card.innerHTML = '<span class="protocol-icon"></span><span class="profile-info"><strong></strong><small></small></span><i class="profile-dot"></i>';
-      card.querySelector(".protocol-icon").textContent = profile.protocol.toUpperCase();
+      card.querySelector(".protocol-icon").textContent = profile.protocol === "nfs" ? "NFS" + (profile.nfsVersion || "4") : "SMB";
       card.querySelector("strong").textContent = profile.displayName || profile.id;
       card.querySelector("small").textContent = profile.server + " · " + profile.remotePath;
       card.addEventListener("click", function () { selectProfile(profile.id); });
@@ -232,7 +236,7 @@
       server: elements.server.value.trim(), remotePath: elements.remotePath.value.trim(),
       mountName: elements.mountName.value.trim(), readOnly: elements.readOnly.checked,
       autoConnect: elements.autoConnect.checked, cacheMode: state.protocol === "smb" ? elements.cacheMode.value : "off",
-      nfsVersion: state.protocol === "nfs" ? "4" : elements.nfsVersion.value, apps: apps,
+      nfsVersion: state.protocol === "nfs" ? elements.nfsVersion.value : "", apps: apps,
       username: elements.username.value.trim(), password: elements.password.value, domain: elements.domain.value.trim()
     };
   }
@@ -258,6 +262,7 @@
   Array.prototype.forEach.call(document.querySelectorAll("[data-protocol]"), function (button) {
     button.addEventListener("click", function () { setProtocol(button.getAttribute("data-protocol")); });
   });
+  elements.nfsVersion.addEventListener("change", updateRemotePathHint);
   elements.displayName.addEventListener("input", function () {
     if (!state.selectedId && !elements.mountName.dataset.touched) {
       elements.mountName.value = slug(elements.displayName.value);

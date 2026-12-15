@@ -27,11 +27,11 @@
             <div class="content-heading"><div><span id="formEyebrow">NEUES PROFIL</span><h2 id="formTitle">Freigabe konfigurieren</h2></div><div id="mountStatus" class="mount-state offline"><i></i><span>Nicht verbunden</span></div></div>
             <div class="form-grid">
               <label class="field full"><span>Name</span><input id="displayName" class="focusable" maxlength="60" placeholder="Meine Spiele" required></label>
-              <fieldset class="protocol-field full"><legend>Protokoll</legend><div class="segmented"><button type="button" data-protocol="smb" class="segment active focusable"><strong>SMB</strong><small>Windows / FRITZ!NAS</small></button><button type="button" data-protocol="nfs" class="segment focusable"><strong>NFS</strong><small>NFSv4 / Linux / NAS</small></button></div></fieldset>
+              <fieldset class="protocol-field full"><legend>Protokoll</legend><div class="segmented"><button type="button" data-protocol="smb" class="segment active focusable"><strong>SMB</strong><small>Windows / FRITZ!NAS</small></button><button type="button" data-protocol="nfs" class="segment focusable"><strong>NFS</strong><small>NFSv3 / NFSv4 / NAS</small></button></div></fieldset>
               <label class="field"><span>Server</span><input id="server" class="focusable" placeholder="192.168.1.1 oder nas.local" required></label>
               <label class="field"><span id="remotePathLabel">Freigabe / Remote-Pfad</span><input id="remotePath" class="focusable" placeholder="Games" required></label>
               <label class="field"><span>Lokaler Mountname</span><input id="mountName" class="focusable" maxlength="48" placeholder="games" required><small id="mountPathPreview">/media/developer/network-storage/games</small></label>
-              <label id="nfsVersionField" class="field hidden"><span>NFS-Version</span><select id="nfsVersion" class="focusable"><option value="4">NFS 4</option></select></label>
+              <label id="nfsVersionField" class="field hidden"><span>NFS-Version</span><select id="nfsVersion" class="focusable"><option value="4">NFS 4</option><option value="3">NFS 3</option></select></label>
               <div id="smbFields" class="subgrid full">
                 <label class="field"><span>Benutzer</span><input id="username" class="focusable" autocomplete="off" placeholder="network-user"></label>
                 <label class="field"><span>Passwort</span><div class="password-wrap"><input id="password" class="focusable" type="password" autocomplete="new-password" placeholder="Unverändert"><button id="togglePassword" type="button" class="reveal focusable" aria-label="Passwort anzeigen">Anzeigen</button></div><small>Wird lokal verschleiert und mit Dateirechten 0600 gespeichert.</small></label>

@@ -49,6 +49,11 @@ NFS_VERSION=4
 EOF
 chmod 0600 "$PROFILE_DIR/games.conf"
 run_helper validate games | grep -q "is valid"
+sed 's/NFS_VERSION=4/NFS_VERSION=3/;s#REMOTE_PATH=/games#REMOTE_PATH=/export/games#' "$PROFILE_DIR/games.conf" > "$PROFILE_DIR/nfs3.conf"
+run_helper validate nfs3 | grep -q "is valid"
+sed 's/NFS_VERSION=4/NFS_VERSION=2/' "$PROFILE_DIR/games.conf" > "$PROFILE_DIR/nfs2.conf"
+expect_failure run_helper validate nfs2
+grep -q "NFS_VERSION must be 3 or 4" "$TMP_DIR/output"
 run_helper status games | grep -q '"mounted":false'
 
 mkdir -p "$TMP_DIR/jails/org.scummvm.scummvm" "$TMP_DIR/jails/com.retroarch"
@@ -165,5 +170,27 @@ PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot run_helper 
 PATH=$TEST_BIN WNS_RCLONE_BIN=$STATE_DIR/bin/rclone-smb WNS_MOUNT_BIN=$TEST_BIN/mount WNS_BOOT_ID=next-boot run_helper autostart
 test "$(wc -l < "$TMP_DIR/rclone-args" | tr -d ' ')" = 3
 test ! -e "$TMP_DIR/unsafe-stat"
+
+cat > "$STATE_DIR/bin/nfs-mount" <<EOF
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$TMP_DIR/nfs-args"
+EOF
+chmod 0755 "$STATE_DIR/bin/nfs-mount"
+WNS_NFS_BIN=$STATE_DIR/bin/nfs-mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper test nfs3
+WNS_NFS_BIN=$STATE_DIR/bin/nfs-mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper test games
+sed '/^NFS_VERSION=/d' "$PROFILE_DIR/games.conf" > "$PROFILE_DIR/legacy.conf"
+WNS_NFS_BIN=$STATE_DIR/bin/nfs-mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper test legacy
+grep -q '^192[.]0[.]2[.]10 /export/games .* ro 3$' "$TMP_DIR/nfs-args"
+test "$(grep -c '^192[.]0[.]2[.]10 /games .* ro 4$' "$TMP_DIR/nfs-args")" = 2
+
+# Writable NFSv3 must use a regular unmount, including its jail binds.
+sed -i 's/READ_ONLY=true/READ_ONLY=false/' "$PROFILE_DIR/nfs3.conf"
+printf '300 71 0:45 / %s rw - nfs server:/export/games rw\n' "$ROOT_MOUNT" >> "$MOUNTINFO"
+printf '301 68 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
+: > "$TMP_DIR/umount-args"
+PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot run_helper unmount nfs3
+test "$(sed -n '1p' "$TMP_DIR/umount-args")" = "$SCUMM_MOUNT"
+test "$(sed -n '2p' "$TMP_DIR/umount-args")" = "$ROOT_MOUNT"
+run_helper status nfs3 | grep -q '"mounted":false'
 
 echo "All helper tests passed."

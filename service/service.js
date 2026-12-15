@@ -110,7 +110,7 @@ function startSupervisor() {
   proc.on("error", function (error) { if (ownSupervisor === proc) ownSupervisor = null; console.error(error); });
   proc.unref(); fs.writeFileSync(pidFile, String(proc.pid) + "\n", { mode: 384 }); fs.closeSync(logFd);
 }
-function profileMounted(id) { try { return JSON.parse(helperSync("status", id)).mounted === true; } catch (error) { return false; } }
+function profileMounted(id) { return JSON.parse(helperSync("status", id)).mounted === true; }
 function inhibit(id) { var marker = path.join(STATE_DIR, "runtime", "inhibit-" + id); fs.writeFileSync(marker, String(process.pid) + "\n", { mode: 384 }); return marker; }
 function releaseInhibit(marker) { try { fs.unlinkSync(marker); } catch (error) { if (error.code !== "ENOENT") throw error; } }
 
@@ -120,7 +120,7 @@ register("getState", function (message) {
   if (!setup) { respond(message, { root: root, setup: false, profiles: [], apps: [] }); return; }
   ensureCurrentHelpers();
   var profiles = store.list();
-  profiles.forEach(function (profile) { try { var status = JSON.parse(helperSync("status", profile.id)); profile.mounted = status.mounted === true; profile.autoConnectPaused = status.autoConnectPaused === true; } catch (error) { profile.mounted = false; profile.error = error.message; } });
+  profiles.forEach(function (profile) { try { var status = JSON.parse(helperSync("status", profile.id)); profile.mounted = status.mounted === true; profile.autoConnectPaused = status.autoConnectPaused === true; profile.hostMounted = status.hostMounted === true; profile.hiddenJailMounts = status.hiddenJailMounts === true; } catch (error) { profile.mounted = null; profile.hostMounted = null; profile.error = error.message; } });
   var apps = []; try { apps = helperSync("list-apps").trim().split(/\r?\n/).filter(Boolean); } catch (error) {}
   respond(message, { root: true, setup: true, profiles: profiles, apps: apps });
 });
@@ -138,7 +138,7 @@ register("setup", function (message) {
 
 register("saveProfile", function (message) {
   requireSetup(); var payload = store.validatePayload(message.payload); var marker = inhibit(payload.id);
-  if (profileMounted(payload.id)) { releaseInhibit(marker); throw new Error("Bitte die Freigabe vor dem Bearbeiten trennen."); }
+  try { if (exists(path.join(STATE_DIR, "profiles", payload.id + ".conf")) && profileMounted(payload.id)) throw new Error("Bitte die Freigabe vor dem Bearbeiten trennen."); } catch (error) { releaseInhibit(marker); throw error; }
   if (payload.protocol === "smb" && payload.password) {
     obscure(payload.password, function (error, obscured) {
       if (error) { releaseInhibit(marker); reject(message, error); return; }

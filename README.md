@@ -154,7 +154,7 @@ webos-network-storage autostart
 ```
 
 `mount`, `unmount`, `test`, `expose`, and `autostart` require root. `autostart`
-only mounts profiles with `AUTO_CONNECT=true`.
+only mounts profiles with `AUTO_CONNECT=true`. A manual `unmount` pauses automatic reconnect for that profile until the next successful manual `mount` or TV reboot; the saved auto-connect setting is unchanged. Read-only NFS mounts are detached without waiting for the server; writable mounts use a normal unmount to protect pending writes.
 
 For local validation and tests, paths and external commands can be replaced
 with `WNS_*` environment variables while `WNS_TEST_MODE=true`. These overrides

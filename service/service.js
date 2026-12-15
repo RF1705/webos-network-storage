@@ -23,14 +23,41 @@ function respond(message, payload) { payload = payload || {}; payload.returnValu
 function reject(message, error) { console.error(error && error.stack ? error.stack : error); message.respond({ returnValue: false, errorText: error && error.message ? error.message : String(error) }); }
 function register(name, handler) { service.register(name, function (message) { try { handler(message); } catch (error) { reject(message, error); } }); }
 function requireRoot() { if (!isRoot()) throw new Error("Der Systemdienst besitzt noch keinen Root-Zugriff."); }
-function setupCurrent() {
-  try { return exists(RCLONE) && exists(NFS_MOUNT) &&
-      fs.readFileSync(HELPER).equals(fs.readFileSync(path.join(__dirname, "bin", path.basename(HELPER)))); } catch (error) { return false; }
-}
-function requireSetup() { requireRoot(); if (!exists(HELPER) || !exists(RCLONE) || !exists(NFS_MOUNT)) throw new Error("Der Systemdienst muss zuerst eingerichtet werden."); }
+function requireSetup() { requireRoot(); if (!exists(HELPER) || !exists(RCLONE) || !exists(NFS_MOUNT)) throw new Error("Der Systemdienst muss zuerst eingerichtet werden."); ensureCurrentHelpers(); }
 function installFile(source, target) { var temp = target + ".tmp-" + process.pid; fs.copyFileSync(source, temp); fs.chmodSync(temp, 493); fs.renameSync(temp, target); }
-function helper(action, id, callback) { requireSetup(); var args = [action]; if (id !== undefined) { if (!validId(id)) throw new Error("Profil-ID ist ungültig."); args.push(id); } childProcess.execFile(HELPER, args, { timeout: action === "test" ? 30000 : 20000, maxBuffer: 256 * 1024 }, callback); }
-function helperSync(action, id) { requireSetup(); var args = [action]; if (id !== undefined) { if (!validId(id)) throw new Error("Profil-ID ist ungültig."); args.push(id); } return childProcess.execFileSync(HELPER, args, { encoding: "utf8", timeout: 6000, maxBuffer: 256 * 1024 }); }
+function helper(action, id, callback) {
+  requireSetup();
+  var args = [action];
+  if (id !== undefined) { if (!validId(id)) throw new Error("Profil-ID ist ungültig."); args.push(id); }
+  var child = childProcess.spawn(HELPER, args, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  var stdout = "", stderr = "", finished = false, size = 0;
+  var timer = setTimeout(function () { abort(new Error("Zeitüberschreitung bei " + action + ".")); }, action === "test" ? 30000 : 20000);
+  function finish(error) {
+    if (finished) return;
+    finished = true; clearTimeout(timer);
+    callback(error, stdout, stderr);
+  }
+  function abort(error) {
+    if (finished) return;
+    // Kill the entire operation group, not just its shell/lock wrapper.
+    try { if (child.pid > 1) process.kill(-child.pid, "SIGKILL"); } catch (killError) {}
+    stderr = "";
+    // Do not wait for close: a kernel I/O wait can outlive SIGKILL.
+    child.stdout.destroy(); child.stderr.destroy(); child.unref();
+    finish(error);
+  }
+  function collect(chunk, isError) {
+    if (finished) return;
+    size += chunk.length;
+    if (size > 256 * 1024) { abort(new Error("Zu viele Ausgaben vom Systemhelfer.")); return; }
+    if (isError) stderr += chunk.toString(); else stdout += chunk.toString();
+  }
+  child.stdout.on("data", function (chunk) { collect(chunk, false); });
+  child.stderr.on("data", function (chunk) { collect(chunk, true); });
+  child.on("error", finish);
+  child.on("close", function (code, signal) { finish(code === 0 ? null : new Error("Systemhelfer fehlgeschlagen: " + (signal || code))); });
+}
+function helperSync(action, id) { requireSetup(); var args = [action]; if (id !== undefined) { if (!validId(id)) throw new Error("Profil-ID ist ungültig."); args.push(id); } return childProcess.execFileSync(HELPER, args, { encoding: "utf8", timeout: 6000, killSignal: "SIGKILL", maxBuffer: 256 * 1024 }); }
 function obscure(password, callback) {
   var processHandle = childProcess.spawn(RCLONE, ["obscure", "-"], { stdio: ["pipe", "pipe", "pipe"] });
   var stdout = "", stderr = "", finished = false;
@@ -41,11 +68,46 @@ function obscure(password, callback) {
   processHandle.on("close", function (code) { if (code !== 0) done(new Error(stderr.trim() || "Passwort konnte nicht verarbeitet werden.")); else done(null, stdout.trim()); });
   processHandle.stdin.end(password + "\n");
 }
+var helpersChecked = false;
+var ownSupervisor = null;
+function supervisorPid() {
+  try {
+    var pid = Number(fs.readFileSync(path.join(STATE_DIR, "runtime", "supervisor.pid"), "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 1) return 0;
+    var args = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0");
+    if (args.indexOf(HELPER) !== -1 && args.indexOf("supervise") !== -1) return pid;
+  } catch (error) {}
+  return 0;
+}
+function stopSupervisor() {
+  var pid = ownSupervisor && ownSupervisor.pid || supervisorPid();
+  ownSupervisor = null;
+  if (pid) { try { process.kill(pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; } }
+  try { fs.unlinkSync(path.join(STATE_DIR, "runtime", "supervisor.pid")); } catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+function ensureCurrentHelpers() {
+  if (!helpersChecked) {
+    // An IPK update does not replace the persistent root-installed copies.
+    var changes = [HELPER, NFS_MOUNT].filter(function (target) {
+      return !fs.readFileSync(target).equals(fs.readFileSync(path.join(__dirname, "bin", path.basename(target))));
+    });
+    if (changes.length) {
+      stopSupervisor();
+      // Install the native helper first; the new shell requires its lock command.
+      changes.reverse().forEach(function (target) { installFile(path.join(__dirname, "bin", path.basename(target)), target); });
+    }
+    helpersChecked = true;
+  }
+  startSupervisor();
+}
 function startSupervisor() {
   var runtime = path.join(STATE_DIR, "runtime"), pidFile = path.join(runtime, "supervisor.pid");
-  try { var oldPid = parseInt(fs.readFileSync(pidFile, "utf8"), 10); if (oldPid > 1) { process.kill(oldPid, 0); return; } } catch (error) {}
+  if (ownSupervisor || supervisorPid()) return;
   var logFd = fs.openSync(path.join(runtime, "supervisor.log"), "a", 384);
   var proc = childProcess.spawn(HELPER, ["supervise"], { detached: true, stdio: ["ignore", logFd, logFd], env: { PATH: BIN_DIR + ":/usr/sbin:/usr/bin:/sbin:/bin" } });
+  ownSupervisor = proc;
+  proc.on("exit", function () { if (ownSupervisor === proc) ownSupervisor = null; });
+  proc.on("error", function (error) { if (ownSupervisor === proc) ownSupervisor = null; console.error(error); });
   proc.unref(); fs.writeFileSync(pidFile, String(proc.pid) + "\n", { mode: 384 }); fs.closeSync(logFd);
 }
 function profileMounted(id) { try { return JSON.parse(helperSync("status", id)).mounted === true; } catch (error) { return false; } }
@@ -54,19 +116,21 @@ function releaseInhibit(marker) { try { fs.unlinkSync(marker); } catch (error) {
 
 register("getState", function (message) {
   var root = isRoot();
-  var setup = root && setupCurrent();
+  var setup = root && exists(HELPER) && exists(RCLONE) && exists(NFS_MOUNT);
   if (!setup) { respond(message, { root: root, setup: false, profiles: [], apps: [] }); return; }
+  ensureCurrentHelpers();
   var profiles = store.list();
-  profiles.forEach(function (profile) { try { profile.mounted = JSON.parse(helperSync("status", profile.id)).mounted === true; } catch (error) { profile.mounted = false; profile.error = error.message; } });
+  profiles.forEach(function (profile) { try { var status = JSON.parse(helperSync("status", profile.id)); profile.mounted = status.mounted === true; profile.autoConnectPaused = status.autoConnectPaused === true; } catch (error) { profile.mounted = false; profile.error = error.message; } });
   var apps = []; try { apps = helperSync("list-apps").trim().split(/\r?\n/).filter(Boolean); } catch (error) {}
   respond(message, { root: true, setup: true, profiles: profiles, apps: apps });
 });
 
 register("setup", function (message) {
-  requireRoot(); store.ensureDirectories();
-  installFile(path.join(__dirname, "bin", "rclone-smb"), RCLONE);
+  requireRoot(); store.ensureDirectories(); stopSupervisor();
   installFile(path.join(__dirname, "bin", "nfs-mount"), NFS_MOUNT);
+  installFile(path.join(__dirname, "bin", "rclone-smb"), RCLONE);
   installFile(path.join(__dirname, "bin", "webos-network-storage"), HELPER);
+  helpersChecked = true;
   try { fs.mkdirSync(path.dirname(INIT_HOOK), { mode: 493 }); } catch (error) { if (error.code !== "EEXIST") throw error; }
   var hook = ["#!/bin/sh", "helper=/var/lib/webosbrew/network-storage/bin/webos-network-storage", "pidfile=/var/lib/webosbrew/network-storage/runtime/supervisor.pid", "if [ -r \"$pidfile\" ] && kill -0 \"$(cat \"$pidfile\")\" 2>/dev/null; then exit 0; fi", "\"$helper\" supervise >>/var/lib/webosbrew/network-storage/runtime/supervisor.log 2>&1 &", "echo $! >\"$pidfile\"", ""].join("\n");
   fs.writeFileSync(INIT_HOOK, hook, { encoding: "utf8", mode: 493 }); fs.chmodSync(INIT_HOOK, 493); startSupervisor(); respond(message, { setup: true });
@@ -103,6 +167,6 @@ register("deleteProfile", function (message) {
   requireSetup(); var id = message.payload.id; if (!validId(id)) throw new Error("Profil-ID ist ungültig."); var marker = inhibit(id);
   helper("unmount", id, function (error, stdout, stderr) {
     if (error) { releaseInhibit(marker); reject(message, new Error((stderr || error.message).trim())); return; }
-    try { store.remove(id); releaseInhibit(path.join(STATE_DIR, "runtime", "paused-" + id)); releaseInhibit(marker); respond(message); } catch (removeError) { releaseInhibit(marker); reject(message, removeError); }
+    try { store.remove(id); releaseInhibit(path.join(STATE_DIR, "runtime", "disconnected-" + id)); releaseInhibit(marker); respond(message); } catch (removeError) { releaseInhibit(marker); reject(message, removeError); }
   });
 });

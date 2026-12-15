@@ -93,3 +93,7 @@ claiming success while a mount is still present.
 Hardware validation is still required for the exact jail lifecycle on the
 target webOS 6.5 TV. Missing jails are intentionally skipped; reconnecting or
 selecting **Verbinden** exposes the mount again once a jail exists.
+
+### Disconnect and recovery
+
+Mount detection reads /proc/self/mountinfo without accessing network filesystems. Disconnect removes matching jail mounts (including stale binds) before the main mount and verifies the result. Read-only NFS uses a direct lazy-unmount syscall; writable mounts are not lazily detached. Per-profile kernel file locks serialize the supervisor and interactive mount operations. A manual disconnect pauses reconnect for the remainder of the current boot unless explicitly mounted again. The saved AUTO_CONNECT preference is unchanged. The service updates its persistent helper copies on first use after an IPK update, and terminates timed-out interactive helper process groups without waiting indefinitely for kernel I/O.

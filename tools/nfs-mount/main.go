@@ -93,13 +93,18 @@ func main() {
 		switch os.Args[1] {
 		case "with-lock":
 			os.Exit(runLocked(os.Args[2:]))
-		case "detach":
+		case "detach", "unmount":
 			if len(os.Args) != 3 || !strings.HasPrefix(os.Args[2], "/") {
-				fail("usage: nfs-mount detach TARGET")
+				fail("usage: nfs-mount %s TARGET", os.Args[1])
 			}
-			// Direct syscall: no userspace stat or canonicalization of a dead NFS mount.
-			if err := syscall.Unmount(os.Args[2], syscall.MNT_DETACH); err != nil {
-				fail("lazy unmount failed for %s: %v", os.Args[2], err)
+			// Direct syscall: avoid userspace mount-table lookup and canonicalization.
+			// Writable NFS must use normal unmount, never forced or lazy detach.
+			flags := 0
+			if os.Args[1] == "detach" {
+				flags = syscall.MNT_DETACH
+			}
+			if err := syscall.Unmount(os.Args[2], flags); err != nil {
+				fail("%s failed for %s: %v", os.Args[1], os.Args[2], err)
 			}
 			return
 		}

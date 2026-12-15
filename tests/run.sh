@@ -193,4 +193,18 @@ test "$(sed -n '1p' "$TMP_DIR/umount-args")" = "$SCUMM_MOUNT"
 test "$(sed -n '2p' "$TMP_DIR/umount-args")" = "$ROOT_MOUNT"
 run_helper status nfs3 | grep -q '"mounted":false'
 
+# A failed regular unmount must report the affected jail and keep its mount.
+printf '302 71 0:45 / %s rw - nfs server:/export/games rw\n' "$ROOT_MOUNT" >> "$MOUNTINFO"
+printf '303 68 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
+cat > "$TEST_BIN/busy-umount" <<'EOF'
+#!/bin/sh
+echo "Device or resource busy" >&2
+exit 1
+EOF
+chmod 0755 "$TEST_BIN/busy-umount"
+expect_failure env WNS_UMOUNT_BIN="$TEST_BIN/busy-umount" WNS_BOOT_ID=test-boot WNS_STATE_DIR="$STATE_DIR" WNS_MOUNT_ROOT="$TMP_DIR/mounts" WNS_JAIL_ROOT="$TMP_DIR/jails" WNS_MOUNTINFO="$MOUNTINFO" WNS_TEST_MODE=true WNS_ALLOW_UNPRIVILEGED=true WNS_SKIP_PERMISSION_CHECK=true "$HELPER" unmount nfs3
+grep -q 'Device or resource busy' "$TMP_DIR/output"
+grep -Fq "Could not unmount jail path: $SCUMM_MOUNT" "$TMP_DIR/output"
+run_helper status nfs3 | grep -q '"mounted":true'
+
 echo "All helper tests passed."

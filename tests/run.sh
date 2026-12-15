@@ -216,11 +216,18 @@ run_helper status nfs3 | grep -q '"mounted":false'
 awk '$5 !~ /fritz-games/ && $1 != 387' "$MOUNTINFO" > "$MOUNTINFO.tmp"
 mv "$MOUNTINFO.tmp" "$MOUNTINFO"
 printf '400 71 0:45 / %s rw - nfs server:/export/games rw\n' "$ROOT_MOUNT" >> "$MOUNTINFO"
-printf '401 68 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
 rm -f "$STATE_DIR/runtime/disconnected-nfs3"
 : > "$TMP_DIR/mount-args"
 PATH=$TEST_BIN WNS_MOUNT_BIN=$TEST_BIN/mount run_helper refresh nfs3
 test ! -s "$TMP_DIR/mount-args"
+# A reachable legacy bind is removed while the jail developer mount is absent.
+printf '401 68 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
+: > "$TMP_DIR/umount-args"
+PATH=$TEST_BIN WNS_MOUNT_BIN=$TEST_BIN/mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper refresh nfs3
+test "$(cat "$TMP_DIR/umount-args")" = "$SCUMM_MOUNT"
+if grep -q '^401 ' "$MOUNTINFO"; then echo "Reachable legacy bind was not removed" >&2; exit 1; fi
+# If webOS already covered it before reconciliation, create a visible bind instead.
+printf '401 68 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
 printf '387 68 0:3 / %s rw - ext4 disk rw\n' "$JAIL_PARENT" >> "$MOUNTINFO"
 run_helper status nfs3 | grep -q '"hiddenJailMounts":true'
 PATH=$TEST_BIN WNS_MOUNT_BIN=$TEST_BIN/mount run_helper refresh nfs3

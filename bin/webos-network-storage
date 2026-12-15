@@ -249,7 +249,15 @@ expose_profile() {
 		# webOS binds /media/developer during jail construction. Never bind
 		# under the unmounted placeholder that will be covered on launch.
 		jail_parent=$jail${MOUNT_ROOT%/*}
-		is_mounted "$jail_parent" || continue
+		if ! is_mounted "$jail_parent"; then
+			# Clean up a legacy bind (or one left by a jail teardown race)
+			# if the developer parent is absent and the bind is reachable.
+			# Recheck the parent before unmounting; never touch its mount.
+			if is_mounted "$target" && ! is_mounted "$jail_parent"; then
+				detach_mount "$target" || expose_failed=true
+			fi
+			continue
+		fi
 		parent_id=$(visible_mount "$jail_parent") || return 1
 		current_signature=$(visible_mount "$target" signature) || return 1
 		if [ -n "$current_signature" ] && [ "$current_signature" != "$host_signature" ]; then
@@ -357,18 +365,23 @@ reconcile_all() {
 	[ "$found" = true ] || echo "No profiles found in $PROFILE_DIR."
 }
 command_autostart() { reconcile_all reconnect; }
-# Restore binds frequently; retry disconnected NAS connections only every 30s.
+# Observe local mount-table changes once per second without touching the NAS.
+# Reconcile on change; retry failed operations and disconnected NAS every 30s.
 command_supervise() {
 	require_root
 	while :; do
+		previous=$(cat "$MOUNTINFO") || previous=
 		command_autostart || true
 		tick=0
-		while [ "$tick" -lt 9 ]; do
-			sleep 3
-			reconcile_all refresh || true
+		while [ "$tick" -lt 30 ]; do
+			sleep 1
 			tick=$((tick + 1))
+			current=$(cat "$MOUNTINFO") || continue
+			if [ "$current" != "$previous" ]; then
+				previous=$current
+				reconcile_all refresh || true
+			fi
 		done
-		sleep 3
 	done
 }
 

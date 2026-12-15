@@ -11,7 +11,7 @@ CREDENTIAL_DIR=$STATE_DIR/credentials
 TEST_BIN=$TMP_DIR/test-bin
 mkdir -p "$PROFILE_DIR" "$CREDENTIAL_DIR" "$STATE_DIR/bin" "$TMP_DIR/mounts" "$TMP_DIR/jails" "$TEST_BIN"
 REAL_STAT=$(command -v stat)
-for command_name in id sed wc tr mkdir chmod ln awk touch rm mv flock grep; do ln -s "$(command -v "$command_name")" "$TEST_BIN/$command_name"; done
+for command_name in id sed wc tr mkdir chmod ln awk touch rm mv flock grep cat; do ln -s "$(command -v "$command_name")" "$TEST_BIN/$command_name"; done
 # Any stat of an NFS target would be unsafe; fail the test if it is attempted.
 cat > "$TEST_BIN/stat" <<EOF
 #!/bin/sh
@@ -23,7 +23,9 @@ exec "$REAL_STAT" "\$@"
 EOF
 chmod 0755 "$TEST_BIN/stat"
 MOUNTINFO=$TMP_DIR/mountinfo
-: > "$MOUNTINFO"
+printf '1 0 0:1 / / rw - rootfs rootfs rw\n' > "$MOUNTINFO"
+printf '68 1 0:2 / %s rw - ext4 disk rw\n' "$TMP_DIR/jails" >> "$MOUNTINFO"
+printf '71 1 0:3 / %s rw - ext4 disk rw\n' "$TMP_DIR/mounts" >> "$MOUNTINFO"
 cat > "$TEST_BIN/mountpoint" <<'EOF'
 #!/bin/sh
 exit 0
@@ -57,6 +59,8 @@ grep -q "NFS_VERSION must be 3 or 4" "$TMP_DIR/output"
 run_helper status games | grep -q '"mounted":false'
 
 mkdir -p "$TMP_DIR/jails/org.scummvm.scummvm" "$TMP_DIR/jails/com.retroarch"
+JAIL_PARENT=$TMP_DIR/jails/org.scummvm.scummvm$TMP_DIR
+printf '387 68 0:3 / %s rw - ext4 disk rw\n' "$JAIL_PARENT" >> "$MOUNTINFO"
 run_helper list-apps | grep -q '^org.scummvm.scummvm$'
 run_helper list-apps | grep -q '^com.retroarch$'
 
@@ -107,7 +111,12 @@ EOF
 cat > "$TEST_BIN/mount" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$TMP_DIR/mount-args"
-if [ "\${1-}" = --bind ]; then printf '125 68 0:43 / %s ro,relatime - fuse.rclone storage rw\\n' "\$3" >> "$MOUNTINFO"; fi
+if [ "\${1-}" = --bind ]; then
+	parent=\$(awk -v target="$JAIL_PARENT" '\$5 == target { print \$1 }' "$MOUNTINFO")
+	awk -v source="\$2" -v target="\$3" -v parent="\$parent" '\$5 == source { \$1=125; \$2=parent; \$5=target; print }' "$MOUNTINFO" > "$MOUNTINFO.next"
+	cat "$MOUNTINFO.next" >> "$MOUNTINFO"
+	rm "$MOUNTINFO.next"
+fi
 exit 0
 EOF
 cat > "$TEST_BIN/umount" <<EOF
@@ -115,7 +124,17 @@ cat > "$TEST_BIN/umount" <<EOF
 printf '%s\\n' "\$*" >> "$TMP_DIR/umount-args"
 target=\$1
 if [ "\$1" = -l ]; then target=\$2; fi
-awk -v target="\$target" '\$5 != target' "$MOUNTINFO" > "$MOUNTINFO.tmp"
+if [ -f "$TMP_DIR/fail-unmount" ]; then echo "Device or resource busy" >&2; exit 1; fi
+awk -v target="\$target" -v anchor="$JAIL_PARENT" '
+	{ line[NR]=\$0; if (\$5==anchor) parent=\$1; if (\$5==target) { matchid[NR]=\$1; matchparent[NR]=\$2 } }
+	END {
+		remove=0
+		for (i=1;i<=NR;i++) if (i in matchid) {
+			if (index(target,anchor "/")==1 && parent!="" && matchparent[i]!=parent) continue
+			remove=i
+		}
+		for (i=1;i<=NR;i++) if (i!=remove) print line[i]
+	}' "$MOUNTINFO" > "$MOUNTINFO.tmp"
 mv "$MOUNTINFO.tmp" "$MOUNTINFO"
 EOF
 chmod 0755 "$TEST_BIN/fusermount" "$TEST_BIN/mount" "$TEST_BIN/umount" "$STATE_DIR/bin/rclone-smb"
@@ -130,7 +149,7 @@ JAIL_MOUNT_ROOT=$TMP_DIR/jails/org.scummvm.scummvm$TMP_DIR/mounts
 test "$(stat -c '%a' "$JAIL_MOUNT_ROOT")" = 755
 test "$(stat -c '%a' "$JAIL_MOUNT_ROOT/fritz-games")" = 755
 
-awk '$5 !~ /jails/' "$MOUNTINFO" > "$MOUNTINFO.tmp"
+awk '!($5 ~ /jails/ && $0 ~ / - fuse[.]rclone /)' "$MOUNTINFO" > "$MOUNTINFO.tmp"
 mv "$MOUNTINFO.tmp" "$MOUNTINFO"
 PATH=$TEST_BIN WNS_RCLONE_BIN=$STATE_DIR/bin/rclone-smb WNS_MOUNT_BIN=$TEST_BIN/mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper mount fritz | grep -q "is mounted"
 test "$(wc -l < "$TMP_DIR/rclone-args" | tr -d ' ')" = 1
@@ -141,7 +160,7 @@ ROOT_MOUNT=$TMP_DIR/mounts/games
 SCUMM_MOUNT=$TMP_DIR/jails/org.scummvm.scummvm$ROOT_MOUNT
 OLD_MOUNT=$TMP_DIR/jails/old.app$ROOT_MOUNT
 printf '200 71 0:44 / %s ro - nfs4 server:/games rw\n' "$ROOT_MOUNT" >> "$MOUNTINFO"
-printf '201 68 0:44 / %s ro - nfs4 server:/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
+printf '201 387 0:44 / %s ro - nfs4 server:/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
 printf '202 68 0:44 / %s ro - nfs4 server:/games rw\n' "$OLD_MOUNT" >> "$MOUNTINFO"
 # A jail-only mount is still a connected profile from the UI's perspective.
 awk -v target="$ROOT_MOUNT" '$5 != target' "$MOUNTINFO" > "$MOUNTINFO.tmp"
@@ -186,11 +205,58 @@ test "$(grep -c '^192[.]0[.]2[.]10 /games .* ro 4$' "$TMP_DIR/nfs-args")" = 2
 # Writable NFSv3 must use a regular unmount, including its jail binds.
 sed -i 's/READ_ONLY=true/READ_ONLY=false/' "$PROFILE_DIR/nfs3.conf"
 printf '300 71 0:45 / %s rw - nfs server:/export/games rw\n' "$ROOT_MOUNT" >> "$MOUNTINFO"
-printf '301 68 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
+printf '301 387 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
 : > "$TMP_DIR/umount-args"
 PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot run_helper unmount nfs3
 test "$(sed -n '1p' "$TMP_DIR/umount-args")" = "$SCUMM_MOUNT"
 test "$(sed -n '2p' "$TMP_DIR/umount-args")" = "$ROOT_MOUNT"
+run_helper status nfs3 | grep -q '"mounted":false'
+
+# Reproduce the webOS mount tree with a covered old bind and new developer parent.
+awk '$5 !~ /fritz-games/ && $1 != 387' "$MOUNTINFO" > "$MOUNTINFO.tmp"
+mv "$MOUNTINFO.tmp" "$MOUNTINFO"
+printf '400 71 0:45 / %s rw - nfs server:/export/games rw\n' "$ROOT_MOUNT" >> "$MOUNTINFO"
+rm -f "$STATE_DIR/runtime/disconnected-nfs3"
+: > "$TMP_DIR/mount-args"
+PATH=$TEST_BIN WNS_MOUNT_BIN=$TEST_BIN/mount run_helper refresh nfs3
+test ! -s "$TMP_DIR/mount-args"
+# A reachable legacy bind is removed while the jail developer mount is absent.
+printf '401 68 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
+: > "$TMP_DIR/umount-args"
+PATH=$TEST_BIN WNS_MOUNT_BIN=$TEST_BIN/mount WNS_UMOUNT_BIN=$TEST_BIN/umount run_helper refresh nfs3
+test "$(cat "$TMP_DIR/umount-args")" = "$SCUMM_MOUNT"
+if grep -q '^401 ' "$MOUNTINFO"; then echo "Reachable legacy bind was not removed" >&2; exit 1; fi
+# If webOS already covered it before reconciliation, create a visible bind instead.
+printf '401 68 0:45 / %s rw - nfs server:/export/games rw\n' "$SCUMM_MOUNT" >> "$MOUNTINFO"
+printf '387 68 0:3 / %s rw - ext4 disk rw\n' "$JAIL_PARENT" >> "$MOUNTINFO"
+run_helper status nfs3 | grep -q '"hiddenJailMounts":true'
+PATH=$TEST_BIN WNS_MOUNT_BIN=$TEST_BIN/mount run_helper refresh nfs3
+PATH=$TEST_BIN WNS_MOUNT_BIN=$TEST_BIN/mount run_helper refresh nfs3
+test "$(grep -c '^--bind ' "$TMP_DIR/mount-args")" = 1
+grep -q "^125 387 0:45 " "$MOUNTINFO"
+run_helper status nfs3 | grep -q '"hiddenJailMounts":true'
+# Busy writable mounts must not be lazily or forcibly removed.
+touch "$TMP_DIR/fail-unmount"
+: > "$TMP_DIR/umount-args"
+PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot expect_failure run_helper unmount nfs3
+grep -q 'Device or resource busy' "$TMP_DIR/output"
+test "$(wc -l < "$TMP_DIR/umount-args" | tr -d ' ')" = 1
+test "$(sed -n '1p' "$TMP_DIR/umount-args")" = "$SCUMM_MOUNT"
+run_helper status nfs3 | grep -q '"hostMounted":true'
+rm -f "$TMP_DIR/fail-unmount"
+# Disconnect visible mounts but report inaccessible old bind.
+: > "$TMP_DIR/umount-args"
+PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot expect_failure run_helper unmount nfs3
+grep -q 'hidden mounts remain' "$TMP_DIR/output"
+test "$(sed -n '1p' "$TMP_DIR/umount-args")" = "$SCUMM_MOUNT"
+test "$(sed -n '2p' "$TMP_DIR/umount-args")" = "$ROOT_MOUNT"
+test "$(wc -l < "$TMP_DIR/umount-args" | tr -d ' ')" = 2
+run_helper status nfs3 | grep -q '"hostMounted":false'
+run_helper status nfs3 | grep -q '"hiddenJailMounts":true'
+# Jail teardown makes the pending mount reachable again.
+awk '$1 != 387' "$MOUNTINFO" > "$MOUNTINFO.tmp"
+mv "$MOUNTINFO.tmp" "$MOUNTINFO"
+PATH=$TEST_BIN WNS_UMOUNT_BIN=$TEST_BIN/umount WNS_BOOT_ID=test-boot run_helper refresh nfs3
 run_helper status nfs3 | grep -q '"mounted":false'
 
 echo "All helper tests passed."

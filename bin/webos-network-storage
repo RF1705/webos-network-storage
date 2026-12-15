@@ -111,7 +111,51 @@ load_credentials() {
 }
 # Production mount names and jail IDs contain no mountinfo escape characters.
 # Never stat a network filesystem merely to determine whether it is mounted.
-is_mounted() { awk -v target="$1" '$5 == target { found=1 } END { exit !found }' "$MOUNTINFO"; }
+# Resolve the visible mount through parent IDs, including mounts covering
+# an ancestor directory. Never stat or open a potentially dead NAS.
+visible_mount() {
+	awk -v target="$1" -v mode="${2:-id}" '
+		function below(p,q) { return p == q || q == "/" || index(p,q "/") == 1 }
+		{
+			id=$1; parent[id]=$2; path[id]=$5; dev[id]=$3; root[id]=$4; opts[id]=$6
+			for (i=7; i<=NF; i++) if ($i == "-") { fs[id]=$(i+1); src[id]=$(i+2); break }
+		}
+		END {
+			for (id in path) if (path[id] == "/" && (!(parent[id] in path) || parent[id] == id)) {
+				if (cur != "") exit 2
+				cur=id
+			}
+			if (cur == "") { if (NR == 0) exit; exit 2 }
+			for (steps=0; steps<=NR; steps++) {
+				nextid=""; shortest=0; ambiguous=0
+				for (id in path) if (id != cur && parent[id] == cur && below(target,path[id]) && below(path[id],path[cur])) {
+					n=length(path[id])
+					if (nextid == "" || n < shortest) { nextid=id; shortest=n; ambiguous=0 }
+					else if (n == shortest) ambiguous=1
+				}
+				if (ambiguous) exit 2
+				if (nextid == "") {
+					if (path[cur] != target) exit
+					if (mode == "signature") print dev[cur],root[cur],fs[cur],src[cur]
+					else if (mode == "type") print fs[cur]
+					else if (mode == "access") { if (opts[cur] ~ /(^|,)ro(,|$)/) print "ro"; else print "rw" }
+					else print cur
+					exit
+				}
+				cur=nextid
+			}
+			exit 2
+		}' "$MOUNTINFO"
+}
+is_mounted() { visible_id=$(visible_mount "$1") || fail "cannot resolve mount tree for $1"; [ -n "$visible_id" ]; }
+mount_count() { awk -v target="$1" '$5 == target { n++ } END { print n+0 }' "$MOUNTINFO"; }
+mount_exists() { [ "$(mount_count "$1")" -gt 0 ]; }
+managed_mount() {
+	case $PROTOCOL:$(visible_mount "$1" type) in
+		nfs:nfs|nfs:nfs4|smb:fuse.rclone) return 0 ;;
+		*) echo "Unexpected filesystem at $1; refusing to change mount" >&2; return 1 ;;
+	esac
+}
 jail_mounts() {
 	awk -v prefix="$JAIL_ROOT/" -v suffix="$MOUNT_POINT" '
 		index($5, prefix) == 1 && length($5) > length(prefix) + length(suffix) &&
@@ -157,18 +201,28 @@ detach_readonly_nfs() {
 }
 detach_mount() {
 	target=$1
-	is_mounted "$target" || return 0
-	# Read-only NFS can safely be detached without waiting for a dead server.
-	# Do not lazily detach writable mounts: pending writes must not be hidden.
-	if [ "$PROTOCOL" = nfs ] && [ "$READ_ONLY" = true ]; then
-		detach_readonly_nfs "$target" || { is_mounted "$target" && return 1; }
-	elif ! "$UMOUNT_BIN" "$target"; then
-		if is_mounted "$target"; then
-			[ "$READ_ONLY" = true ] || return 1
-			"$UMOUNT_BIN" -l "$target" || { is_mounted "$target" && return 1; }
+	while is_mounted "$target"; do
+		old_id=$(visible_mount "$target") || return 1
+		managed_mount "$target" || return 1
+		access=$(visible_mount "$target" access) || return 1
+		# Never lazily detach an actual writable mount, even if configured read-only.
+		if [ "$PROTOCOL" = nfs ]; then
+			if [ "$READ_ONLY" = true ] && [ "$access" = ro ]; then
+				detach_readonly_nfs "$target" || { is_mounted "$target" && return 1; }
+			elif [ "${WNS_TEST_MODE:-false}" = true ]; then
+				"$UMOUNT_BIN" "$target" || { is_mounted "$target" && return 1; }
+			else
+				"$NFS_BIN" unmount "$target" || { is_mounted "$target" && return 1; }
+			fi
+		elif ! "$UMOUNT_BIN" "$target"; then
+			if is_mounted "$target"; then
+				[ "$READ_ONLY" = true ] && [ "$access" = ro ] || return 1
+				"$UMOUNT_BIN" -l "$target" || { is_mounted "$target" && return 1; }
+			fi
 		fi
-	fi
-	if is_mounted "$target"; then echo "Mount still present: $target" >&2; return 1; fi
+		new_id=$(visible_mount "$target") || return 1
+		if [ "$new_id" = "$old_id" ]; then echo "Mount still present: $target (ID $old_id)" >&2; return 1; fi
+	done
 	return 0
 }
 ensure_fusermount3() { command -v fusermount3 >/dev/null 2>&1 && return 0; fusermount_bin=$(command -v fusermount 2>/dev/null || true); [ -n "$fusermount_bin" ] || fail "neither fusermount3 nor fusermount is available"; mkdir -p "$RCLONE_BIN_DIR"; ln -sf "$fusermount_bin" "$RCLONE_BIN_DIR/fusermount3"; }
@@ -182,16 +236,62 @@ mount_smb() {
 	[ "$READ_ONLY" = false ] || set -- "$@" --read-only; "$RCLONE_BIN" "$@"
 }
 mount_nfs() { [ -x "$NFS_BIN" ] || fail "NFS helper is not executable: $NFS_BIN"; access=ro; [ "$READ_ONLY" = true ] || access=rw; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$MOUNT_POINT" "$access" "$NFS_VERSION"; }
-expose_profile() { for app_id in $APP_IDS; do jail=$JAIL_ROOT/$app_id; jail_mount_root=$jail$MOUNT_ROOT; target=$jail_mount_root/$MOUNT_NAME; if [ ! -d "$jail" ]; then echo "Skipping $app_id: jail does not exist" >&2; continue; fi; if ! is_mounted "$target"; then mkdir -p "$target" || return 1; chmod 0755 "$jail_mount_root" "$target" || return 1; "$MOUNT_BIN" --bind "$MOUNT_POINT" "$target" || return 1; if [ "$READ_ONLY" = true ]; then "$MOUNT_BIN" -o remount,bind,ro "$target" || return 1; fi; fi; done; }
+expose_profile() {
+	[ -n "$APP_IDS" ] || return 0
+	host_signature=$(visible_mount "$MOUNT_POINT" signature) || return 1
+	[ -n "$host_signature" ] || return 1
+	managed_mount "$MOUNT_POINT" || return 1
+	expose_failed=false
+	for app_id in $APP_IDS; do
+		jail=$JAIL_ROOT/$app_id
+		jail_mount_root=$jail$MOUNT_ROOT
+		target=$jail_mount_root/$MOUNT_NAME
+		# webOS binds /media/developer during jail construction. Never bind
+		# under the unmounted placeholder that will be covered on launch.
+		jail_parent=$jail${MOUNT_ROOT%/*}
+		if ! is_mounted "$jail_parent"; then
+			# Clean up a legacy bind (or one left by a jail teardown race)
+			# if the developer parent is absent and the bind is reachable.
+			# Recheck the parent before unmounting; never touch its mount.
+			if is_mounted "$target" && ! is_mounted "$jail_parent"; then
+				detach_mount "$target" || expose_failed=true
+			fi
+			continue
+		fi
+		parent_id=$(visible_mount "$jail_parent") || return 1
+		current_signature=$(visible_mount "$target" signature) || return 1
+		if [ -n "$current_signature" ] && [ "$current_signature" != "$host_signature" ]; then
+			echo "Unexpected or stale filesystem at $target; refusing to overmount" >&2
+			expose_failed=true; continue
+		fi
+		if [ -z "$current_signature" ]; then
+			if ! mkdir -p "$target" || ! chmod 0755 "$jail_mount_root" "$target"; then expose_failed=true; continue; fi
+			[ "$(visible_mount "$jail_parent")" = "$parent_id" ] || continue
+			if ! "$MOUNT_BIN" --bind "$MOUNT_POINT" "$target"; then expose_failed=true; continue; fi
+		fi
+		[ "$(visible_mount "$jail_parent")" = "$parent_id" ] || continue
+		[ "$(visible_mount "$target" signature)" = "$host_signature" ] || { echo "Bind is not visible at $target" >&2; continue; }
+		if [ "$READ_ONLY" = true ] && [ "$(visible_mount "$target" access)" != ro ]; then
+			if ! "$MOUNT_BIN" -o remount,bind,ro "$target"; then expose_failed=true; fi
+		fi
+	done
+	[ "$expose_failed" = false ]
+}
 unexpose_profile() {
 	targets=$(jail_mounts) || return 1
+	detach_failed=false
 	while IFS= read -r target; do
 		[ -n "$target" ] || continue
-		detach_mount "$target" || return 1
+		# Hidden mounts cannot be removed by pathname. Never detach webOS's
+		# own ancestor mount to get at them.
+		if ! detach_mount "$target"; then
+			echo "Could not detach $target" >&2
+			detach_failed=true
+		fi
 	done <<EOF
 $targets
 EOF
-	return 0
+	[ "$detach_failed" = false ]
 }
 command_validate() { load_profile "$1"; [ "$PROTOCOL" != smb ] || load_credentials; echo "Profile '$PROFILE_ID' is valid."; }
 command_test() { require_root; load_profile "$1"; if [ "$PROTOCOL" = smb ]; then [ -x "$RCLONE_BIN" ] || fail "SMB helper is not executable: $RCLONE_BIN"; write_rclone_config; "$RCLONE_BIN" lsd "storage:$REMOTE_PATH" --config "$RCLONE_CONFIG" --max-depth 1 >/dev/null; else test_mount=$RUNTIME_DIR/test-$PROFILE_ID; mkdir -p "$test_mount"; access=ro; "$NFS_BIN" "$SERVER" "$REMOTE_PATH" "$test_mount" "$access" "$NFS_VERSION"; detach_readonly_nfs "$test_mount"; rmdir "$test_mount"; fi; echo "Connection test for '$PROFILE_ID' succeeded."; }
@@ -210,47 +310,85 @@ command_mount() {
 	resume_reconnect
 	echo "Profile '$PROFILE_ID' is mounted at $MOUNT_POINT."
 }
-command_reconnect() {
-	require_root; load_profile "$1"
-	[ "$AUTO_CONNECT" = true ] || return 0
-	if is_paused || is_inhibited; then return 0; fi
-	mount_profile
+reconcile_profile() {
+	is_inhibited && return 0
+	if is_paused; then
+		# A manual disconnect remains in effect; retry cleanup when a jail is rebuilt.
+		unexpose_profile || return 1
+		if is_mounted "$MOUNT_POINT"; then detach_mount "$MOUNT_POINT" || return 1; fi
+		return 0
+	fi
+	if is_mounted "$MOUNT_POINT"; then
+		expose_profile
+	elif [ "$1" = reconnect ] && [ "$AUTO_CONNECT" = true ]; then
+		mount_profile
+	fi
 }
+command_reconnect() { require_root; load_profile "$1"; reconcile_profile reconnect; }
+command_refresh() { require_root; load_profile "$1"; reconcile_profile refresh; }
 command_unmount() {
 	require_root; load_profile "$1"
 	pause_reconnect
 	unexpose_profile || fail "could not detach jail mounts for '$PROFILE_ID'"
 	detach_mount "$MOUNT_POINT" || fail "could not detach '$MOUNT_POINT'"
 	remaining=$(jail_mounts) || fail "cannot inspect jail mounts"
-	[ -z "$remaining" ] || fail "jail mounts remain for '$PROFILE_ID'"
+	if mount_exists "$MOUNT_POINT" || [ -n "$remaining" ]; then
+		fail "Visible mounts disconnected; hidden mounts remain for '$PROFILE_ID'. Close the affected apps; cleanup will retry automatically. If they persist, restart the TV."
+	fi
 	echo "Profile '$PROFILE_ID' is unmounted."
 }
 command_status() {
 	load_profile "$1"
-	mounted=false; paused=false
+	mounted=false; paused=false; host=false; hidden=false
 	remaining=$(jail_mounts) || fail "cannot inspect jail mounts"
-	if is_mounted "$MOUNT_POINT" || [ -n "$remaining" ]; then mounted=true; fi
+	if is_mounted "$MOUNT_POINT"; then host=true; fi
+	if mount_exists "$MOUNT_POINT" || [ -n "$remaining" ]; then mounted=true; fi
+	while IFS= read -r target; do
+		[ -n "$target" ] || continue
+		if ! is_mounted "$target" || [ "$(mount_count "$target")" -gt 1 ]; then hidden=true; fi
+	done <<EOF
+$remaining
+EOF
 	if is_paused; then paused=true; fi
-	printf '{"profile":"%s","protocol":"%s","mounted":%s,"mountPoint":"%s","cacheMode":"%s","autoConnectPaused":%s}\n' "$PROFILE_ID" "$PROTOCOL" "$mounted" "$MOUNT_POINT" "$CACHE_MODE" "$paused"
+	printf '{"profile":"%s","protocol":"%s","mounted":%s,"hostMounted":%s,"hiddenJailMounts":%s,"mountPoint":"%s","cacheMode":"%s","autoConnectPaused":%s}\n' "$PROFILE_ID" "$PROTOCOL" "$mounted" "$host" "$hidden" "$MOUNT_POINT" "$CACHE_MODE" "$paused"
 }
 command_expose() { require_root; load_profile "$1"; is_mounted "$MOUNT_POINT" || fail "profile '$PROFILE_ID' is not mounted"; expose_profile; echo "Available jails for '$PROFILE_ID' have been updated."; }
 command_list_apps() { [ -d "$JAIL_ROOT" ] || return 0; for jail in "$JAIL_ROOT"/*; do [ -d "$jail" ] || continue; app_id=${jail##*/}; is_safe_app_id "$app_id" && echo "$app_id"; done | sort; }
-command_autostart() {
-	require_root; found=false
+reconcile_all() {
+	require_root; found=false; action=$1
 	for profile_file in "$PROFILE_DIR"/*.conf; do
 		[ -f "$profile_file" ] || continue
 		found=true
 		profile_id=${profile_file##*/}; profile_id=${profile_id%.conf}
-		"$0" reconnect "$profile_id" >/dev/null || echo "Reconnect failed for '$profile_id'." >&2
+		"$0" "$action" "$profile_id" >/dev/null || echo "Reconcile failed for '$profile_id' ($action)." >&2
 	done
 	[ "$found" = true ] || echo "No profiles found in $PROFILE_DIR."
 }
-command_supervise() { require_root; while :; do command_autostart || true; sleep 30; done; }
+command_autostart() { reconcile_all reconnect; }
+# Observe local mount-table changes once per second without touching the NAS.
+# Reconcile on change; retry failed operations and disconnected NAS every 30s.
+command_supervise() {
+	require_root
+	while :; do
+		previous=$(cat "$MOUNTINFO") || previous=
+		command_autostart || true
+		tick=0
+		while [ "$tick" -lt 30 ]; do
+			sleep 1
+			tick=$((tick + 1))
+			current=$(cat "$MOUNTINFO") || continue
+			if [ "$current" != "$previous" ]; then
+				previous=$current
+				reconcile_all refresh || true
+			fi
+		done
+	done
+}
 
 command=${1-}
 case $command in
 	validate|status) [ "$#" -eq 2 ] || usage; "command_$command" "$2" ;;
-	test|mount|unmount|expose|reconnect)
+	test|mount|unmount|expose|reconnect|refresh)
 		[ "$#" -eq 2 ] || usage
 		require_root; validate_profile_id "$2" || fail "invalid profile ID"
 		mkdir -p "$RUNTIME_DIR"
@@ -262,7 +400,7 @@ case $command in
 	locked)
 		[ "$#" -eq 3 ] || usage
 		require_root
-		case $2 in test|mount|unmount|expose|reconnect) "command_$2" "$3" ;; *) usage ;; esac ;;
+		case $2 in test|mount|unmount|expose|reconnect|refresh) "command_$2" "$3" ;; *) usage ;; esac ;;
 	autostart) [ "$#" -eq 1 ] || usage; command_autostart ;;
 	supervise) [ "$#" -eq 1 ] || usage; command_supervise ;;
 	list-apps) [ "$#" -eq 1 ] || usage; command_list_apps ;;

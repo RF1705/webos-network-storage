@@ -130,7 +130,7 @@
     state.profiles.forEach(function (profile) {
       var card = document.createElement("button");
       card.type = "button";
-      card.className = "profile-card focusable" + (profile.id === state.selectedId ? " active" : "") + (profile.mounted ? " mounted" : "");
+      card.className = "profile-card focusable" + (profile.id === state.selectedId ? " active" : "") + (profile.hostMounted ? " mounted" : "");
       card.setAttribute("data-id", profile.id);
       card.innerHTML = '<span class="protocol-icon"></span><span class="profile-info"><strong></strong><small></small></span><i class="profile-dot"></i>';
       card.querySelector(".protocol-icon").textContent = profile.protocol === "nfs" ? "NFS" + (profile.nfsVersion || "4") : "SMB";
@@ -142,11 +142,12 @@
   }
 
   function updateStatus(profile) {
-    var mounted = profile && profile.mounted;
+    var mounted = profile && profile.hostMounted;
+    var unknown = profile && profile.hostMounted === null;
     elements.mountStatus.className = "mount-state " + (mounted ? "online" : "offline");
-    elements.mountStatus.querySelector("span").textContent = mounted ? "Verbunden" : (profile && profile.autoConnect && profile.autoConnectPaused ? "Getrennt (Auto-Verbindung pausiert)" : "Nicht verbunden");
+    elements.mountStatus.querySelector("span").textContent = unknown ? "Status nicht verfügbar" : (mounted ? (profile.hiddenJailMounts ? "Verbunden (alte Jail-Mounts)" : "Verbunden") : (profile && profile.hiddenJailMounts ? "Getrennt (verdeckte Jail-Mounts)" : (profile && profile.autoConnect && profile.autoConnectPaused ? "Getrennt (Auto-Verbindung pausiert)" : "Nicht verbunden")));
     elements.mountButton.textContent = mounted ? "Trennen" : "Verbinden";
-    elements.mountButton.disabled = !profile || !state.root || !state.setup;
+    elements.mountButton.disabled = !profile || unknown || !state.root || !state.setup;
   }
 
   function selectProfile(id) {
@@ -280,8 +281,8 @@
   });
   elements.mountButton.addEventListener("click", function () {
     var profile = selectedProfile(); if (!profile) return;
-    var method = profile.mounted ? "unmount" : "mount";
-    perform(method, { id: profile.id }, profile.mounted ? "Freigabe wurde getrennt." : "Freigabe wurde verbunden.", profile.id).catch(function () {});
+    var method = profile.hostMounted ? "unmount" : "mount";
+    perform(method, { id: profile.id }, profile.hostMounted ? "Freigabe wurde getrennt." : "Freigabe wurde verbunden.", profile.id).catch(function () {});
   });
   $("testProfile").addEventListener("click", function () {
     var payload = formPayload(); busy(true);

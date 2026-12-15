@@ -155,13 +155,20 @@ is_inhibited() {
 detach_readonly_nfs() {
 	if [ "${WNS_TEST_MODE:-false}" = true ]; then "$UMOUNT_BIN" -l "$1"; else "$NFS_BIN" detach "$1"; fi
 }
+unmount_writable_nfs() {
+	if [ "${WNS_TEST_MODE:-false}" = true ]; then "$UMOUNT_BIN" "$1"; else "$NFS_BIN" unmount "$1"; fi
+}
 detach_mount() {
 	target=$1
 	is_mounted "$target" || return 0
 	# Read-only NFS can safely be detached without waiting for a dead server.
 	# Do not lazily detach writable mounts: pending writes must not be hidden.
-	if [ "$PROTOCOL" = nfs ] && [ "$READ_ONLY" = true ]; then
-		detach_readonly_nfs "$target" || { is_mounted "$target" && return 1; }
+	if [ "$PROTOCOL" = nfs ]; then
+		if [ "$READ_ONLY" = true ]; then
+			detach_readonly_nfs "$target" || { if is_mounted "$target"; then return 1; fi; }
+		else
+			unmount_writable_nfs "$target" || { if is_mounted "$target"; then return 1; fi; }
+		fi
 	elif ! "$UMOUNT_BIN" "$target"; then
 		if is_mounted "$target"; then
 			[ "$READ_ONLY" = true ] || return 1
@@ -187,7 +194,7 @@ unexpose_profile() {
 	targets=$(jail_mounts) || return 1
 	while IFS= read -r target; do
 		[ -n "$target" ] || continue
-		detach_mount "$target" || return 1
+		detach_mount "$target" || { echo "Could not unmount jail path: $target (close apps using this share and retry)" >&2; return 1; }
 	done <<EOF
 $targets
 EOF
